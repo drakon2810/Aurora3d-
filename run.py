@@ -202,7 +202,7 @@ def main():
     ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
     ap.add_argument("--frame-step", type=int, help="use every n-th frame for segmentation and projection "
                                                     "(default: about 400 frames per scene)")
-    ap.add_argument("--seg-model", help="Mask2Former: tiny or large (default: large with an NVIDIA GPU, tiny otherwise)")
+    ap.add_argument("--seg-model", help="Mask2Former: tiny or large (default: large on a GPU or Apple MPS, tiny on CPU)")
     ap.add_argument("--recompute", action="store_true", help="redo all steps even if results exist")
     ap.add_argument("--resegment", action="store_true", help="run Mask2Former again")
     ap.add_argument("--test", action="store_true", help="run the unit tests and exit")

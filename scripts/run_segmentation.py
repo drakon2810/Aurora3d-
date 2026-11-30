@@ -14,7 +14,7 @@ from aurora3d.segmentation import Mask2FormerSegmenter, segment_scene
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", required=True)
-    ap.add_argument("--model", help="tiny, large or a Hugging Face model id (default: large on CUDA, tiny otherwise)")
+    ap.add_argument("--model", help="tiny, large or a Hugging Face model id (default: large on a GPU or Apple MPS, tiny on CPU)")
     ap.add_argument("--step", type=int, default=5, help="segment every n-th frame (should match projection.frame_step)")
     ap.add_argument("--device")
     ap.add_argument("--overwrite", action="store_true")

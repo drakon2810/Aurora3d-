@@ -45,8 +45,8 @@ class Mask2FormerSegmenter:
 
         self.torch = torch
         self.device = device or pick_device()
-        # the large model is much better but too slow without an NVIDIA GPU
-        model_name = model_name or ("large" if self.device == "cuda" else "tiny")
+        # large is much better but too slow on a plain CPU
+        model_name = model_name or ("tiny" if self.device == "cpu" else "large")
         model_name = MODELS.get(model_name, model_name)
         self.model_name = model_name
         self.processor = AutoImageProcessor.from_pretrained(model_name)
