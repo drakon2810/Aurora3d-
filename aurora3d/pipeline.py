@@ -10,6 +10,7 @@ from tqdm import tqdm
 from aurora3d import evaluation, tsdf
 from aurora3d.export import export_for_viewer
 from aurora3d.instances import cluster_instances, instance_summary
+from aurora3d.labels import SCANNET20
 from aurora3d.io.frames import FrameScene
 from aurora3d.projection import VoteConfig, project_labels
 
@@ -38,6 +39,20 @@ def build_mesh(scene, cfg, out_dir):
     print(f"tsdf: {n} frames -> {len(mesh.vertices)} vertices, {len(mesh.triangles)} triangles")
     o3d.io.write_triangle_mesh(str(cached), mesh)
     return mesh
+
+
+def estimate_up(scene, normals, semantic, min_floor=2000):
+    """Floor normal if there is enough floor, otherwise the average camera up."""
+    cam_up = scene.up_direction()
+    floor = normals[semantic == SCANNET20.index("floor")]
+    if len(floor) < min_floor:
+        return cam_up
+    floor = floor * np.sign(floor @ cam_up)[:, None]
+    up = floor.mean(0)
+    up /= np.linalg.norm(up)
+    if up @ cam_up < np.cos(np.radians(45)):
+        return cam_up
+    return up
 
 
 def evaluate(scene, vertices, semantic, instance, cfg):
@@ -82,7 +97,7 @@ def run(scene_dir, out_dir, cfg):
 
     np.savez_compressed(out_dir / "labels.npz", semantic=semantic, instance=instance, votes=votes.astype(np.float32), n_obs=n_obs)
     export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics,
-                      scene.name, scene.up_direction())
+                      scene.name, estimate_up(scene, normals, semantic))
     (out_dir / "metrics.json").write_text(json.dumps({"config": cfg, "metrics": metrics}, indent=1))
     print(f"done in {time.time() - t0:.0f}s -> {out_dir}")
     return metrics

@@ -44,15 +44,17 @@ def test_tum_convert(tmp_path):
     (seq / "depth.txt").write_text("\n".join(depth_lines))
     s = np.sqrt(0.5)
     gt = ["# timestamp tx ty tz qx qy qz qw"]
-    gt += [f"{100 + i * 0.01:.4f} 1 2 3 0 0 {s} {s}" for i in range(0, 25)]  # 90 deg about z, only first 0.25 s
+    # moving along x, rotated 90 deg about z, mocap ends at 100.25 s
+    gt += [f"{t:.4f} {t - 100:.4f} 2 3 0 0 {s} {s}" for t in np.arange(99.9, 100.2501, 0.01)]
     (seq / "groundtruth.txt").write_text("\n".join(gt))
 
     n = tum.convert_tum(seq, tmp_path / "out")
-    assert n == 3  # last frame has no pose within 20 ms
+    assert n == 3  # the last frame is after the end of the mocap data
     scene = FrameScene(tmp_path / "out")
     f = scene.load(0)
     assert np.allclose(f.depth, 1.0)
-    assert np.allclose(f.pose[:3, 3], [1, 2, 3])
+    # pose is taken at depth time (100.005) minus 20 ms
+    assert np.allclose(f.pose[:3, 3], [-0.015, 2, 3], atol=1e-4)
     assert np.allclose(f.pose[:3, :3], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], atol=1e-6)
     assert np.isclose(scene.intrinsic[0, 0], 525.0)
 

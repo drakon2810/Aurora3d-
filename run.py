@@ -116,6 +116,9 @@ def prepare_scene(py, args):
         if Path(name).is_dir():
             name = str(Path(name).resolve())
         scene = ROOT / "data" / f"{dataset}_{Path(name).name}"
+        if args.recompute:
+            # frame numbering can change, so old segmentation must go too
+            shutil.rmtree(scene, ignore_errors=True)
         if not has_files(scene / "depth"):
             cmd = [py, SCRIPTS / "prepare_dataset.py", dataset, name, "--out", scene]
             if args.max_frames:
@@ -198,7 +201,7 @@ def main():
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
     ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
     ap.add_argument("--frame-step", type=int, help="use every n-th frame for segmentation and projection "
-                                                    "(default: about 150 frames per scene)")
+                                                    "(default: about 400 frames per scene)")
     ap.add_argument("--seg-model", help="Mask2Former: tiny or large (default: large with an NVIDIA GPU, tiny otherwise)")
     ap.add_argument("--recompute", action="store_true", help="redo all steps even if results exist")
     ap.add_argument("--resegment", action="store_true", help="run Mask2Former again")
@@ -218,7 +221,7 @@ def main():
     out = ROOT / "output" / scene.name
     if args.frame_step is None:
         n = len(list((scene / "depth").glob("*.png")))
-        args.frame_step = max(1, round(n / 150))
+        args.frame_step = max(1, round(n / 400))
     segment(py, scene, args)
     reconstruct(py, scene, out, args)
 

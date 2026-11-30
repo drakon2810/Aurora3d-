@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scipy.spatial.transform import Rotation, Slerp
 
 BASE_URL = "https://cvg.cit.tum.de/rgbd/dataset"
 
@@ -54,18 +55,24 @@ def _nearest(t, times):
     return i, np.abs(times[i] - t)
 
 
-def quat_to_matrix(qx, qy, qz, qw):
-    q = np.array([qw, qx, qy, qz], float)
-    q /= np.linalg.norm(q)
-    w, x, y, z = q
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ])
+def interpolate_poses(gt, times, max_gap=0.05):
+    """Camera-to-world poses at the given times (linear position, slerp rotation)."""
+    t, idx = np.unique(gt[:, 0], return_index=True)
+    gt = gt[idx]
+    i = np.clip(np.searchsorted(t, times), 1, len(t) - 1)
+    ok = (times >= t[0]) & (times <= t[-1]) & (t[i] - t[i - 1] < max_gap)
+
+    poses = np.tile(np.eye(4), (len(times), 1, 1))
+    for k in range(3):
+        poses[:, k, 3] = np.interp(times, t, gt[:, 1 + k])
+    inside = np.clip(times, t[0], t[-1])
+    poses[:, :3, :3] = Slerp(t, Rotation.from_quat(gt[:, 4:8]))(inside).as_matrix()
+    return poses, ok
 
 
-def convert_tum(seq_dir, out_dir, step=1, max_frames=None, max_dt=0.02):
+def convert_tum(seq_dir, out_dir, step=1, max_frames=None, max_dt=0.02, pose_time_offset=-0.02):
+    """pose_time_offset: poses are taken at depth timestamp + offset. On fr1_room the
+    depth frames line up best with mocap about 20 ms before their timestamp."""
     seq_dir, out = Path(seq_dir), Path(out_dir)
     rgb = _read_list(seq_dir / "rgb.txt")
     depth = _read_list(seq_dir / "depth.txt")
@@ -74,8 +81,8 @@ def convert_tum(seq_dir, out_dir, step=1, max_frames=None, max_dt=0.02):
     rgb_t = np.array([float(r[0]) for r in rgb])
     depth_t = np.array([float(r[0]) for r in depth])
     di, ddt = _nearest(rgb_t, depth_t)
-    gi, gdt = _nearest(rgb_t, gt[:, 0])
-    ok = np.flatnonzero((ddt < max_dt) & (gdt < max_dt))[::step]
+    poses, pose_ok = interpolate_poses(gt, depth_t[di] + pose_time_offset)
+    ok = np.flatnonzero((ddt < max_dt) & pose_ok)[::step]
     if max_frames:
         ok = ok[:max_frames]
     if len(ok) == 0:
@@ -96,9 +103,5 @@ def convert_tum(seq_dir, out_dir, step=1, max_frames=None, max_dt=0.02):
         d = np.asarray(Image.open(seq_dir / depth[di[i]][1])).astype(np.float32)
         d_mm = np.round(d * (1000.0 / DEPTH_SCALE)).astype(np.uint16)
         Image.fromarray(d_mm).save(out / "depth" / f"{fid}.png")
-        _, tx, ty, tz, qx, qy, qz, qw = gt[gi[i]]
-        pose = np.eye(4)
-        pose[:3, :3] = quat_to_matrix(qx, qy, qz, qw)
-        pose[:3, 3] = tx, ty, tz
-        np.savetxt(out / "pose" / f"{fid}.txt", pose, fmt="%f")
+        np.savetxt(out / "pose" / f"{fid}.txt", poses[i], fmt="%f")
     return len(ok)

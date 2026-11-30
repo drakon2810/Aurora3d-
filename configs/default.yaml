@@ -4,7 +4,7 @@ reconstruction:
   sdf_trunc: 0.08
   depth_trunc: 4.0
   frame_step: 2
-  min_triangles: 200
+  min_triangles: 1000
 
 projection:
   frame_step: 5
@@ -22,7 +22,7 @@ projection:
 instances:
   eps: 0.05
   min_samples: 10
-  min_vertices: 300
+  min_vertices: 800
 
 evaluation:
   max_dist: 0.05
