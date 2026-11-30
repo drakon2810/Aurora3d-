@@ -1,0 +1,12 @@
+[project]
+name = "aurora3d"
+version = "0.1.0"
+description = "Semantic 3D reconstruction of indoor scenes"
+requires-python = ">=3.10,<3.13"
+
+[tool.setuptools]
+packages = ["aurora3d", "aurora3d.io"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

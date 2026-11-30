@@ -1,0 +1,28 @@
+reconstruction:
+  mesh: tsdf            # "tsdf" or a path to an existing .ply mesh (e.g. ScanNet *_vh_clean_2.ply)
+  voxel_size: 0.02
+  sdf_trunc: 0.08
+  depth_trunc: 4.0
+  frame_step: 2
+  min_triangles: 200
+
+projection:
+  frame_step: 5
+  min_depth: 0.1
+  max_depth: 4.0
+  depth_tol: 0.03
+  depth_tol_rel: 0.02
+  weighting: uniform    # uniform | weighted
+  w_confidence: 1.0
+  w_angle: 1.0
+  w_distance: 1.0
+  w_sharpness: 1.0
+  distance_scale: 2.0
+
+instances:
+  eps: 0.05
+  min_samples: 10
+  min_vertices: 300
+
+evaluation:
+  max_dist: 0.05
