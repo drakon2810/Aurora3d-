@@ -24,9 +24,7 @@ sun.position.set(2, 3, 5);
 scene.add(sun);
 
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 200);
-camera.up.set(0, 0, 1);
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
+let controls = null;
 
 const state = {
   mode: 'semantic',
@@ -175,14 +173,23 @@ function buildPanels() {
   }
 }
 
-function frameCamera() {
-  geometry.computeBoundingBox();
-  const bb = geometry.boundingBox;
-  const center = bb.getCenter(new THREE.Vector3());
-  const size = bb.getSize(new THREE.Vector3());
+function setupCamera() {
+  // OrbitControls takes the up axis from the camera when it is created
+  const up = new THREE.Vector3(...(meta.up || [0, 0, 1])).normalize();
+  camera.up.copy(up);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+
+  geometry.computeBoundingSphere();
+  const { center, radius } = geometry.boundingSphere;
+  const side = Math.abs(up.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const a = side.clone().cross(up).normalize();
+  const b = up.clone().cross(a).normalize();
   controls.target.copy(center);
-  const d = Math.max(size.x, size.y) * 1.2;
-  camera.position.set(center.x - d * 0.6, center.y - d * 0.9, center.z + d * 1.1);
+  camera.position.copy(center)
+    .addScaledVector(up, radius * 1.6)
+    .addScaledVector(a, radius * 0.9)
+    .addScaledVector(b, -radius * 1.3);
   controls.update();
 }
 
@@ -272,7 +279,7 @@ async function load() {
   buildIndices();
   buildPanels();
   updateColors();
-  frameCamera();
+  setupCamera();
   statusEl.textContent = `${n.toLocaleString()} vertices · ${meta.instances.length} objects · click to select`;
 }
 
@@ -282,6 +289,6 @@ load().catch((err) => {
 });
 
 renderer.setAnimationLoop(() => {
-  controls.update();
+  if (controls) controls.update();
   renderer.render(scene, camera);
 });

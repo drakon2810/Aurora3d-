@@ -5,7 +5,10 @@ from PIL import Image
 
 from aurora3d.labels import IGNORE, NUM_CLASSES, ade20k_to_scannet20_lut
 
-DEFAULT_MODEL = "facebook/mask2former-swin-large-ade-semantic"
+MODELS = {
+    "tiny": "facebook/mask2former-swin-tiny-ade-semantic",
+    "large": "facebook/mask2former-swin-large-ade-semantic",
+}
 
 
 def ade_probs_to_scannet(probs, lut):
@@ -25,22 +28,29 @@ def ade_probs_to_scannet(probs, lut):
     return label.reshape(h, w), conf.reshape(h, w)
 
 
+def pick_device():
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 class Mask2FormerSegmenter:
-    def __init__(self, model_name=DEFAULT_MODEL, device=None):
+    def __init__(self, model_name=None, device=None):
         import torch
         from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
 
         self.torch = torch
-        if device is None:
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-        self.device = device
+        self.device = device or pick_device()
+        # the large model is much better but too slow without an NVIDIA GPU
+        model_name = model_name or ("large" if self.device == "cuda" else "tiny")
+        model_name = MODELS.get(model_name, model_name)
+        self.model_name = model_name
         self.processor = AutoImageProcessor.from_pretrained(model_name)
-        self.model = Mask2FormerForUniversalSegmentation.from_pretrained(model_name).to(device).eval()
+        self.model = Mask2FormerForUniversalSegmentation.from_pretrained(model_name).to(self.device).eval()
         self.lut = ade20k_to_scannet20_lut(self.model.config.id2label)
 
     def class_probs(self, image, size):

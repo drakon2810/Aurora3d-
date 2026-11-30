@@ -1,8 +1,10 @@
 """Main entry point: sets up .venv, runs the needed steps and opens the viewer.
 
     python run.py                                   synthetic demo room
-    python run.py --scene data/my_scene             own scene in the frame layout (see README)
+    python run.py --tum fr1_room                    TUM RGB-D sequence (downloaded automatically)
+    python run.py --replica room0                   Replica scene from NICE-SLAM (downloaded automatically)
     python run.py --scannet scans/scene0000_00      ScanNet scan (.sens + GT files)
+    python run.py --scene data/my_scene             own scene in the frame layout (see README)
 
 Steps whose results already exist are skipped, --recompute forces them.
 Only the standard library is used here, everything else goes into .venv.
@@ -107,6 +109,19 @@ def prepare_scene(py, args):
                 cmd += ["--max-frames", args.max_frames]
             run(cmd)
         return scene
+    for dataset in ("tum", "replica"):
+        name = getattr(args, dataset)
+        if not name:
+            continue
+        if Path(name).is_dir():
+            name = str(Path(name).resolve())
+        scene = ROOT / "data" / f"{dataset}_{Path(name).name}"
+        if not has_files(scene / "depth"):
+            cmd = [py, SCRIPTS / "prepare_dataset.py", dataset, name, "--out", scene]
+            if args.max_frames:
+                cmd += ["--max-frames", args.max_frames]
+            run(cmd)
+        return scene
     if args.scene:
         scene = Path(args.scene).resolve()
         if not has_files(scene / "depth"):
@@ -125,6 +140,8 @@ def segment(py, scene, args):
     print("\nno 2D segmentation yet, running Mask2Former (first run downloads the model)")
     ensure_requirements(py, "requirements-seg.txt")
     cmd = [py, SCRIPTS / "run_segmentation.py", "--scene", scene, "--step", args.frame_step]
+    if args.seg_model:
+        cmd += ["--model", args.seg_model]
     if args.resegment:
         cmd.append("--overwrite")
     run(cmd)
@@ -174,11 +191,15 @@ def main():
     ap = argparse.ArgumentParser(description="Aurora3D: semantic 3D reconstruction of a room")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--scene", help="scene folder in the frame layout (color/ depth/ pose/ intrinsic/)")
+    src.add_argument("--tum", help="TUM RGB-D sequence: fr1_room, fr1_desk, fr3_long_office_household, ... or a folder")
+    src.add_argument("--replica", help="Replica scene: room0..room2, office0..office4, or a folder")
     src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
-    ap.add_argument("--max-frames", type=int, help="ScanNet: export at most this many frames")
+    ap.add_argument("--max-frames", type=int, help="convert at most this many frames")
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
     ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
-    ap.add_argument("--frame-step", type=int, default=5, help="use every n-th frame for segmentation and projection")
+    ap.add_argument("--frame-step", type=int, help="use every n-th frame for segmentation and projection "
+                                                    "(default: about 150 frames per scene)")
+    ap.add_argument("--seg-model", help="Mask2Former: tiny or large (default: large with an NVIDIA GPU, tiny otherwise)")
     ap.add_argument("--recompute", action="store_true", help="redo all steps even if results exist")
     ap.add_argument("--resegment", action="store_true", help="run Mask2Former again")
     ap.add_argument("--test", action="store_true", help="run the unit tests and exit")
@@ -195,6 +216,9 @@ def main():
 
     scene = prepare_scene(py, args)
     out = ROOT / "output" / scene.name
+    if args.frame_step is None:
+        n = len(list((scene / "depth").glob("*.png")))
+        args.frame_step = max(1, round(n / 150))
     segment(py, scene, args)
     reconstruct(py, scene, out, args)
 

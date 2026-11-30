@@ -1,0 +1,136 @@
+import functools
+import re
+import threading
+import zipfile
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from aurora3d.io import replica, tum
+from aurora3d.io.download import extract_from_remote_zip
+from aurora3d.io.frames import FrameScene
+
+
+def _png16(path, value, shape=(6, 8)):
+    Image.fromarray(np.full(shape, value, np.uint16)).save(path)
+
+
+def _rgb(path, shape=(6, 8)):
+    Image.fromarray(np.zeros(shape + (3,), np.uint8)).save(path)
+
+
+def test_tum_names():
+    assert tum.sequence_name("fr1_room") == "rgbd_dataset_freiburg1_room"
+    assert tum.sequence_url("fr3_long_office_household").endswith(
+        "/freiburg3/rgbd_dataset_freiburg3_long_office_household.tgz")
+    with pytest.raises(ValueError):
+        tum.sequence_name("room")
+
+
+def test_tum_convert(tmp_path):
+    seq = tmp_path / "rgbd_dataset_freiburg1_test"
+    (seq / "rgb").mkdir(parents=True)
+    (seq / "depth").mkdir()
+    rgb_lines, depth_lines = ["# color"], ["# depth"]
+    for i in range(4):
+        t = 100 + i * 0.1
+        _rgb(seq / "rgb" / f"{t:.4f}.png")
+        _png16(seq / "depth" / f"{t + 0.005:.4f}.png", 5000)
+        rgb_lines.append(f"{t:.4f} rgb/{t:.4f}.png")
+        depth_lines.append(f"{t + 0.005:.4f} depth/{t + 0.005:.4f}.png")
+    (seq / "rgb.txt").write_text("\n".join(rgb_lines))
+    (seq / "depth.txt").write_text("\n".join(depth_lines))
+    s = np.sqrt(0.5)
+    gt = ["# timestamp tx ty tz qx qy qz qw"]
+    gt += [f"{100 + i * 0.01:.4f} 1 2 3 0 0 {s} {s}" for i in range(0, 25)]  # 90 deg about z, only first 0.25 s
+    (seq / "groundtruth.txt").write_text("\n".join(gt))
+
+    n = tum.convert_tum(seq, tmp_path / "out")
+    assert n == 3  # last frame has no pose within 20 ms
+    scene = FrameScene(tmp_path / "out")
+    f = scene.load(0)
+    assert np.allclose(f.depth, 1.0)
+    assert np.allclose(f.pose[:3, 3], [1, 2, 3])
+    assert np.allclose(f.pose[:3, :3], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], atol=1e-6)
+    assert np.isclose(scene.intrinsic[0, 0], 525.0)
+
+
+def _fake_replica(root, n=6):
+    res = root / "room0" / "results"
+    res.mkdir(parents=True)
+    poses = []
+    for i in range(n):
+        _rgb(res / f"frame{i:06d}.jpg")
+        _png16(res / f"depth{i:06d}.png", 6553)
+        p = np.eye(4)
+        p[0, 3] = i
+        poses.append(p.flatten())
+    np.savetxt(root / "room0" / "traj.txt", np.array(poses))
+
+
+def test_replica_convert(tmp_path):
+    _fake_replica(tmp_path)
+    n = replica.convert_replica(tmp_path / "room0", tmp_path / "out", step=2)
+    assert n == 3
+    scene = FrameScene(tmp_path / "out")
+    assert scene.frame_ids == [0, 2, 4]
+    f = scene.load(4)
+    assert np.allclose(f.depth, 6553 / 6553.5, atol=1e-3)
+    assert f.pose[0, 3] == 4
+
+
+def test_replica_members():
+    assert replica.wanted_member("Replica/room0/traj.txt", "room0")
+    assert replica.wanted_member("Replica/room0/results/frame000010.jpg", "room0", step=5)
+    assert not replica.wanted_member("Replica/room0/results/depth000011.png", "room0", step=5)
+    assert not replica.wanted_member("Replica/room1/results/frame000010.jpg", "room0")
+    assert not replica.wanted_member("Replica/room0_mesh.ply", "room0")
+    assert not replica.wanted_member("Replica/room0/results/frame000020.jpg", "room0", step=5, max_frames=4)
+
+
+class RangeHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        m = re.match(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        if not m:
+            return super().do_GET()
+        data = (self.server.root / self.path.lstrip("/")).read_bytes()
+        a, b = int(m.group(1)), min(int(m.group(2)), len(data) - 1)
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
+        self.send_header("Content-Length", str(b - a + 1))
+        self.end_headers()
+        self.wfile.write(data[a:b + 1])
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_remote_zip(tmp_path, ranges):
+    src = tmp_path / "src"
+    _fake_replica(src / "Replica", n=10)
+    _fake_replica(src / "other", n=2)
+    www = tmp_path / "www"
+    www.mkdir()
+    with zipfile.ZipFile(www / "Replica.zip", "w") as zf:
+        for p in sorted((src / "Replica").rglob("*")):
+            zf.write(p, p.relative_to(src).as_posix())
+
+    handler = RangeHandler if ranges else SimpleHTTPRequestHandler
+    handler = functools.partial(handler, directory=str(www))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.root = www
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/Replica.zip"
+        n = extract_from_remote_zip(url, tmp_path / "dest",
+                                    lambda m: replica.wanted_member(m, "room0", step=5),
+                                    cache_zip=tmp_path / "cache" / "Replica.zip")
+    finally:
+        server.shutdown()
+    assert n == 5  # traj + 2 frames x (rgb, depth)
+    assert (tmp_path / "dest" / "Replica" / "room0" / "results" / "depth000005.png").exists()
+    assert (tmp_path / "cache" / "Replica.zip").exists() != ranges
+    assert replica.convert_replica(tmp_path / "dest" / "Replica" / "room0", tmp_path / "out", step=5) == 2

@@ -81,7 +81,8 @@ def run(scene_dir, out_dir, cfg):
         print_metrics(metrics)
 
     np.savez_compressed(out_dir / "labels.npz", semantic=semantic, instance=instance, votes=votes.astype(np.float32), n_obs=n_obs)
-    export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics, scene.name)
+    export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics,
+                      scene.name, scene.up_direction())
     (out_dir / "metrics.json").write_text(json.dumps({"config": cfg, "metrics": metrics}, indent=1))
     print(f"done in {time.time() - t0:.0f}s -> {out_dir}")
     return metrics

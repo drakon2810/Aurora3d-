@@ -21,6 +21,9 @@ RGB-D кадры + позы камеры
 aurora3d/
   io/frames.py      чтение сцены (формат экспорта ScanNet)
   io/scannet.py     распаковка .sens, чтение GT разметки ScanNet
+  io/tum.py         конвертер TUM RGB-D
+  io/replica.py     конвертер Replica (NICE-SLAM)
+  io/download.py    загрузка архивов, чтение части zip по сети
   synthetic.py      синтетическая тестовая комната
   tsdf.py           TSDF-реконструкция меша
   segmentation.py   Mask2Former → метки ScanNet20
@@ -30,7 +33,7 @@ aurora3d/
   export.py         экспорт для просмотрщика
   labels.py         классы ScanNet20, цвета, маппинг ADE20K → ScanNet20
 run.py              запуск всего одной командой
-scripts/            make_synthetic_scene, prepare_scannet, run_segmentation, run_pipeline
+scripts/            make_synthetic_scene, prepare_scannet, prepare_dataset, run_segmentation, run_pipeline
 configs/default.yaml
 viewer/             просмотрщик на Three.js
 notebooks/          ноутбук для Google Colab
@@ -55,20 +58,26 @@ python3 run.py        # на Windows: python run.py
 | Команда | Что делает |
 |---|---|
 | `python3 run.py` | синтетическая тестовая комната |
+| `python3 run.py --tum fr1_room` | реальная съёмка Kinect из TUM RGB-D, скачивается сама |
+| `python3 run.py --replica room0` | комната из Replica (версия NICE-SLAM), скачивается сама |
 | `python3 run.py --scannet scans/scene0000_00` | сцена ScanNet: распаковка `.sens`, сегментация, реконструкция |
 | `python3 run.py --scene data/my_scene` | своя сцена в формате кадров (см. «Формат сцены») |
 | `--weighting uniform` | простое большинство голосов вместо взвешенного |
 | `--recompute` | пересчитать всё заново |
 | `--resegment` | заново прогнать Mask2Former |
-| `--frame-step 5` | брать каждый n-й кадр |
+| `--frame-step 5` | брать каждый n-й кадр (по умолчанию так, чтобы вышло около 150 кадров) |
+| `--seg-model large` | большая модель Mask2Former (по умолчанию `large` с видеокартой NVIDIA, иначе `tiny`) |
+| `--max-frames 300` | взять из датасета не больше стольких кадров |
 | `--mesh path.ply` | взять готовый меш вместо TSDF |
 | `--no-viewer` | только посчитать, без браузера |
 | `--test` | запустить тесты |
 
 Если у сцены ещё нет 2D-сегментации, `run.py` поставит PyTorch и transformers и запустит
-Mask2Former (при первом запуске скачивается модель, около 1 ГБ). На Mac без NVIDIA это
-медленно, поэтому сегментацию большой сцены удобнее сделать в Colab
-(`notebooks/aurora3d_colab.ipynb`), а папку `seg/` потом положить в сцену.
+Mask2Former, при первом запуске модель скачивается. Без видеокарты NVIDIA берётся маленькая
+модель `swin-tiny` (на Mac работает через MPS), с NVIDIA — `swin-large`, она заметно точнее.
+Большую модель на Mac можно включить через `--seg-model large`, но она в несколько раз медленнее;
+тогда сегментацию удобнее сделать в Colab (`notebooks/aurora3d_colab.ipynb`) и положить папки
+`seg/` и `seg_conf/` в сцену.
 
 В просмотрщике можно вращать сцену, переключать RGB / классы / экземпляры, скрывать
 стены и выбирать объекты кликом или из списка. Остановить сервер: Ctrl+C.
@@ -78,6 +87,22 @@ Mask2Former (при первом запуске скачивается моде�
 Комната позволяет прогнать весь пайплайн без ScanNet и без GPU: кадры рендерятся из простой
 модели комнаты, а сегментация имитируется (ошибки на границах, путаница похожих классов,
 случайные пятна, размытые кадры).
+
+### Где взять настоящие кадры
+
+| Датасет | Что это | GT для mIoU | Загрузка |
+|---|---|---|---|
+| [TUM RGB-D](https://cvg.cit.tum.de/data/datasets/rgbd-dataset) | реальный Kinect, позы с motion capture | нет | `--tum fr1_room`, архив сцены несколько сотен МБ |
+| [Replica (NICE-SLAM)](https://github.com/cvg/nice-slam) | фотореалистичный рендер сканов комнат, идеальная глубина | нет | `--replica room0`, скачиваются только нужные кадры из общего архива |
+| [ScanNet](http://www.scan-net.org/) | реальные сканы с разметкой | да | после подписания условий, `--scannet ...` |
+
+Подходящие последовательности TUM: `fr1_room`, `fr1_desk`, `fr1_desk2`, `fr2_desk`,
+`fr3_long_office_household`. Сцены Replica: `room0`–`room2`, `office0`–`office4`.
+Для Replica скачиваются только кадры с нужным шагом (каждый 5-й), если сервер этого не позволяет,
+скачивается весь архив со всеми сценами, это несколько ГБ.
+
+Загрузки лежат в `data/downloads/`, сконвертированные сцены в `data/tum_*` и `data/replica_*`.
+Своя папка тоже подойдёт: `--tum путь/к/rgbd_dataset_freiburg1_room`, `--replica путь/к/Replica/room0`.
 
 ### ScanNet
 
@@ -96,6 +121,8 @@ Mask2Former (при первом запуске скачивается моде�
 ```bash
 python scripts/make_synthetic_scene.py --out data/synthetic_room
 python scripts/prepare_scannet.py --scan scans/scene0000_00 --out data/scene0000_00
+python scripts/prepare_dataset.py tum fr1_room
+python scripts/prepare_dataset.py replica room0
 python scripts/run_segmentation.py --scene data/scene0000_00 --step 5
 python scripts/run_pipeline.py --scene data/scene0000_00 --weighting weighted
 python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/scene0000_00

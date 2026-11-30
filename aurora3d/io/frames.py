@@ -77,6 +77,15 @@ class FrameScene:
             if np.all(np.isfinite(frame.pose)):
                 yield frame
 
+    def poses(self, step=1):
+        out = [read_matrix(self._path("pose", fid, "txt")) for fid in self.frame_ids[::step]]
+        return np.array([p for p in out if np.all(np.isfinite(p))])
+
+    def up_direction(self):
+        # people hold the camera roughly upright, so the average camera "up" (-y) is the world up
+        up = -self.poses(step=max(1, len(self.frame_ids) // 200))[:, :3, 1].mean(0)
+        return up / np.linalg.norm(up)
+
     def load_gt(self):
         p = self.root / "gt" / "gt_points.npz"
         if not p.exists():

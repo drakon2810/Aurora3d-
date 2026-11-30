@@ -17,7 +17,7 @@ def write_ply(path, vertices, colors, triangles):
     PlyData([PlyElement.describe(v, "vertex"), PlyElement.describe(f, "face")]).write(str(path))
 
 
-def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics=None, name=""):
+def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics=None, name="", up=(0, 0, 1)):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_ply(out / "mesh.ply", vertices, colors, triangles)
@@ -26,6 +26,7 @@ def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, 
     meta = {
         "name": name,
         "n_vertices": int(len(vertices)),
+        "up": [round(float(v), 4) for v in up],
         "classes": [{"id": i, "name": n, "color": SCANNET20_COLORS[i].tolist()} for i, n in enumerate(SCANNET20)],
         "instances": instances,
         "metrics": metrics or {},
