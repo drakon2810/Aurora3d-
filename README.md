@@ -29,74 +29,76 @@ aurora3d/
   evaluation.py     mIoU, точность, метрики экземпляров
   export.py         экспорт для просмотрщика
   labels.py         классы ScanNet20, цвета, маппинг ADE20K → ScanNet20
+run.py              запуск всего одной командой
 scripts/            make_synthetic_scene, prepare_scannet, run_segmentation, run_pipeline
 configs/default.yaml
 viewer/             просмотрщик на Three.js
 notebooks/          ноутбук для Google Colab
 ```
 
-## Установка
+## Запуск
 
-Нужен Python 3.10–3.12 (Open3D 0.19 пока не поддерживает 3.13).
-
-macOS / Linux:
+Всё запускается одной командой. Нужен Python 3.10–3.12 (Open3D 0.19 пока не поддерживает 3.13)
+и git.
 
 ```bash
 git clone https://github.com/drakon2810/aurora3d-.git aurora3d
 cd aurora3d
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+python3 run.py        # на Windows: python run.py
 ```
 
-Windows (PowerShell):
+`run.py` сам создаёт окружение `.venv`, ставит зависимости, выполняет нужные шаги и открывает
+просмотрщик в браузере. Шаги, результаты которых уже есть, пропускаются, поэтому повторный
+запуск сразу открывает просмотрщик. Если подходящего Python нет, скрипт подскажет, что установить
+(macOS: `brew install python@3.12`, Windows: Python 3.12 с python.org).
 
-```powershell
-git clone https://github.com/drakon2810/aurora3d-.git aurora3d
-cd aurora3d
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
+| Команда | Что делает |
+|---|---|
+| `python3 run.py` | синтетическая тестовая комната |
+| `python3 run.py --scannet scans/scene0000_00` | сцена ScanNet: распаковка `.sens`, сегментация, реконструкция |
+| `python3 run.py --scene data/my_scene` | своя сцена в формате кадров (см. «Формат сцены») |
+| `--weighting uniform` | простое большинство голосов вместо взвешенного |
+| `--recompute` | пересчитать всё заново |
+| `--resegment` | заново прогнать Mask2Former |
+| `--frame-step 5` | брать каждый n-й кадр |
+| `--mesh path.ply` | взять готовый меш вместо TSDF |
+| `--no-viewer` | только посчитать, без браузера |
+| `--test` | запустить тесты |
 
-Для Mask2Former дополнительно `pip install -r requirements-seg.txt`. На Mac без NVIDIA
-модель работает через MPS или CPU и заметно медленнее, поэтому сегментацию удобнее
-запускать в Colab (`notebooks/aurora3d_colab.ipynb`).
-
-## Быстрый старт на синтетической сцене
-
-Синтетическая комната позволяет прогнать весь пайплайн без ScanNet и без GPU:
-кадры рендерятся из простой модели комнаты, а сегментация имитируется
-(ошибки на границах, путаница похожих классов, случайные пятна, размытые кадры).
-
-```bash
-python scripts/make_synthetic_scene.py --out data/synthetic_room
-python scripts/run_pipeline.py --scene data/synthetic_room --out output/synthetic_room
-python -m http.server 8000
-```
-
-Просмотрщик: <http://localhost:8000/viewer/?data=../output/synthetic_room>
+Если у сцены ещё нет 2D-сегментации, `run.py` поставит PyTorch и transformers и запустит
+Mask2Former (при первом запуске скачивается модель, около 1 ГБ). На Mac без NVIDIA это
+медленно, поэтому сегментацию большой сцены удобнее сделать в Colab
+(`notebooks/aurora3d_colab.ipynb`), а папку `seg/` потом положить в сцену.
 
 В просмотрщике можно вращать сцену, переключать RGB / классы / экземпляры, скрывать
-стены и выбирать объекты кликом или из списка.
+стены и выбирать объекты кликом или из списка. Остановить сервер: Ctrl+C.
 
-## ScanNet
+### Синтетическая комната
+
+Комната позволяет прогнать весь пайплайн без ScanNet и без GPU: кадры рендерятся из простой
+модели комнаты, а сегментация имитируется (ошибки на границах, путаница похожих классов,
+случайные пятна, размытые кадры).
+
+### ScanNet
 
 1. Получить доступ к ScanNet (подписать условия использования, придёт скрипт `download-scannet.py`).
 2. Скачать одну сцену с типами файлов `.sens`, `_vh_clean_2.ply`, `_vh_clean_2.labels.ply`,
    `_vh_clean_2.0.010000.segs.json`, `.aggregation.json`.
-3. Распаковать кадры и GT:
+3. `python3 run.py --scannet путь/к/scans/scene0000_00`
+
+Чтобы сравнение с GT шло по тем же вершинам, можно взять меш ScanNet вместо TSDF:
+`--mesh путь/к/scene0000_00_vh_clean_2.ply`.
+
+### По шагам
+
+`run.py` вызывает скрипты из `scripts/`, их можно запускать и по отдельности (из активированного `.venv`):
 
 ```bash
-python scripts/prepare_scannet.py --scan scannet/scans/scene0000_00 --out data/scene0000_00
+python scripts/make_synthetic_scene.py --out data/synthetic_room
+python scripts/prepare_scannet.py --scan scans/scene0000_00 --out data/scene0000_00
 python scripts/run_segmentation.py --scene data/scene0000_00 --step 5
-python scripts/run_pipeline.py --scene data/scene0000_00
-```
-
-Вместо TSDF можно взять меш ScanNet, тогда сравнение с GT идёт по тем же вершинам:
-
-```bash
-python scripts/run_pipeline.py --scene data/scene0000_00 --mesh scannet/scans/scene0000_00/scene0000_00_vh_clean_2.ply
+python scripts/run_pipeline.py --scene data/scene0000_00 --weighting weighted
+python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/scene0000_00
 ```
 
 ## Голосование
@@ -110,10 +112,6 @@ python scripts/run_pipeline.py --scene data/scene0000_00 --mesh scannet/scans/sc
   (косинус между нормалью и лучом камеры), расстояние до камеры и резкость кадра.
   Степени `w_confidence`, `w_angle`, `w_distance`, `w_sharpness` в конфиге задают вклад
   каждого фактора, 0 выключает фактор.
-
-```bash
-python scripts/run_pipeline.py --scene data/synthetic_room --weighting weighted
-```
 
 Результат прогона: `mesh.ply`, `semantic.bin`, `instance.bin`, `meta.json` (для просмотрщика),
 `labels.npz` (метки, матрица голосов, число наблюдений) и `metrics.json`.
@@ -137,7 +135,7 @@ python scripts/run_pipeline.py --scene data/synthetic_room --weighting weighted
 ## Тесты
 
 ```bash
-pytest
+python3 run.py --test
 ```
 
 ## Дальше

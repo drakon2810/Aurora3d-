@@ -1,0 +1,206 @@
+"""Main entry point: sets up .venv, runs the needed steps and opens the viewer.
+
+    python run.py                                   synthetic demo room
+    python run.py --scene data/my_scene             own scene in the frame layout (see README)
+    python run.py --scannet scans/scene0000_00      ScanNet scan (.sens + GT files)
+
+Steps whose results already exist are skipped, --recompute forces them.
+Only the standard library is used here, everything else goes into .venv.
+"""
+
+import argparse
+import functools
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VENV = ROOT / ".venv"
+SCRIPTS = ROOT / "scripts"
+SUPPORTED = [(3, 12), (3, 11), (3, 10)]
+
+
+def venv_python():
+    if os.name == "nt":
+        return VENV / "Scripts" / "python.exe"
+    return VENV / "bin" / "python"
+
+
+def python_version(cmd):
+    try:
+        out = subprocess.run(cmd + ["-c", "import sys; print(*sys.version_info[:2])"],
+                             capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    major, minor = out.stdout.split()
+    return int(major), int(minor)
+
+
+def find_base_python():
+    if sys.version_info[:2] in SUPPORTED:
+        return [sys.executable]
+    candidates = []
+    for major, minor in SUPPORTED:
+        if os.name == "nt":
+            candidates.append(["py", f"-{major}.{minor}"])
+        exe = shutil.which(f"python{major}.{minor}")
+        if exe:
+            candidates.append([exe])
+    for cmd in candidates:
+        if python_version(cmd) in SUPPORTED:
+            return cmd
+    sys.exit(
+        f"Need Python 3.10-3.12 (Open3D does not support {sys.version_info[0]}.{sys.version_info[1]} yet).\n"
+        "macOS:   brew install python@3.12\n"
+        "Windows: install Python 3.12 from python.org\n"
+        "then run this script again."
+    )
+
+
+def run(cmd):
+    print("$", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], check=True, cwd=ROOT)
+
+
+def ensure_venv():
+    py = venv_python()
+    if py.exists() and python_version([str(py)]) not in SUPPORTED:
+        print("existing .venv uses an unsupported Python, recreating it")
+        shutil.rmtree(VENV)
+    if not py.exists():
+        base = find_base_python()
+        print(f"creating .venv with {' '.join(base)}")
+        run(base + ["-m", "venv", VENV])
+        run([py, "-m", "pip", "install", "--upgrade", "pip"])
+    return py
+
+
+def ensure_requirements(py, name):
+    req = ROOT / name
+    stamp = VENV / f".{name}.sha1"
+    digest = hashlib.sha1(req.read_bytes()).hexdigest()
+    if stamp.exists() and stamp.read_text().strip() == digest:
+        return
+    run([py, "-m", "pip", "install", "--disable-pip-version-check", "-r", req])
+    stamp.write_text(digest)
+
+
+def has_files(folder, pattern="*"):
+    return folder.is_dir() and any(folder.glob(pattern))
+
+
+def prepare_scene(py, args):
+    if args.scannet:
+        scan = Path(args.scannet).resolve()
+        scene = ROOT / "data" / scan.name
+        if args.recompute or not has_files(scene / "depth"):
+            cmd = [py, SCRIPTS / "prepare_scannet.py", "--scan", scan, "--out", scene]
+            if args.max_frames:
+                cmd += ["--max-frames", args.max_frames]
+            run(cmd)
+        return scene
+    if args.scene:
+        scene = Path(args.scene).resolve()
+        if not has_files(scene / "depth"):
+            sys.exit(f"{scene} has no depth/ folder, see 'Scene format' in README.md")
+        return scene
+    scene = ROOT / "data" / "synthetic_room"
+    if args.recompute or not (scene / "gt" / "gt_points.npz").exists():
+        shutil.rmtree(scene, ignore_errors=True)
+        run([py, SCRIPTS / "make_synthetic_scene.py", "--out", scene])
+    return scene
+
+
+def segment(py, scene, args):
+    if has_files(scene / "seg", "*.png") and not args.resegment:
+        return
+    print("\nno 2D segmentation yet, running Mask2Former (first run downloads the model)")
+    ensure_requirements(py, "requirements-seg.txt")
+    cmd = [py, SCRIPTS / "run_segmentation.py", "--scene", scene, "--step", args.frame_step]
+    if args.resegment:
+        cmd.append("--overwrite")
+    run(cmd)
+
+
+def reconstruct(py, scene, out, args):
+    if (out / "meta.json").exists() and not (args.recompute or args.resegment):
+        print(f"\nresults already in {out.relative_to(ROOT)}, use --recompute to redo them")
+        return
+    if args.recompute:
+        shutil.rmtree(out, ignore_errors=True)
+    cmd = [py, SCRIPTS / "run_pipeline.py", "--scene", scene, "--out", out,
+           "--weighting", args.weighting, "--frame-step", args.frame_step]
+    if args.mesh:
+        cmd += ["--mesh", Path(args.mesh).resolve()]
+    run(cmd)
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def serve(port, url_path, open_browser):
+    handler = functools.partial(QuietHandler, directory=str(ROOT))
+    for p in range(port, port + 20):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", p), handler)
+            break
+        except OSError:
+            continue
+    else:
+        sys.exit(f"no free port in {port}-{port + 19}")
+    url = f"http://127.0.0.1:{server.server_port}/{url_path}"
+    print(f"\nviewer: {url}\npress Ctrl+C to stop")
+    if open_browser:
+        threading.Timer(0.5, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Aurora3D: semantic 3D reconstruction of a room")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--scene", help="scene folder in the frame layout (color/ depth/ pose/ intrinsic/)")
+    src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
+    ap.add_argument("--max-frames", type=int, help="ScanNet: export at most this many frames")
+    ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
+    ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
+    ap.add_argument("--frame-step", type=int, default=5, help="use every n-th frame for segmentation and projection")
+    ap.add_argument("--recompute", action="store_true", help="redo all steps even if results exist")
+    ap.add_argument("--resegment", action="store_true", help="run Mask2Former again")
+    ap.add_argument("--test", action="store_true", help="run the unit tests and exit")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--no-viewer", action="store_true", help="only compute, do not start the viewer")
+    args = ap.parse_args()
+
+    py = ensure_venv()
+    ensure_requirements(py, "requirements.txt")
+    if args.test:
+        run([py, "-m", "pytest", "-q"])
+        return
+
+    scene = prepare_scene(py, args)
+    out = ROOT / "output" / scene.name
+    segment(py, scene, args)
+    reconstruct(py, scene, out, args)
+
+    if not args.no_viewer:
+        serve(args.port, f"viewer/?data=../output/{scene.name}", not args.no_browser)
+
+
+if __name__ == "__main__":
+    main()
