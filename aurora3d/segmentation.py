@@ -98,7 +98,7 @@ class Mask2FormerSegmenter:
         owner, full = owner.cpu().numpy(), full.cpu().numpy()
         k = 0
         for q, label in enumerate(labels):
-            c = self.lut[label]
+            c = int(self.lut[label])
             if c == IGNORE or SCANNET20[c] in STUFF_CLASSES:
                 continue
             mine = (owner == q) & full[q]

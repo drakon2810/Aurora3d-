@@ -26,6 +26,7 @@ def main():
     if args.instances and not args.model and (args.device or pick_device()) == "cpu":
         print("no GPU, skipping instance masks: objects will be split by geometry only")
         (scene.root / "inst").mkdir(exist_ok=True)
+        (scene.root / "inst" / "skipped").touch()
         return
     model = args.model or ("panoptic" if args.instances else None)
     seg = Mask2FormerSegmenter(model, args.device)

@@ -142,7 +142,8 @@ def segment(py, scene, args):
     todo = []
     if args.resegment or not has_files(scene / "seg", "*.png"):
         todo.append(("2D segmentation", []))
-    if args.resegment or not (scene / "inst").is_dir():
+    inst = scene / "inst"
+    if args.resegment or not (has_files(inst, "*.png") or (inst / "skipped").exists()):
         todo.append(("instance masks", ["--instances"]))
     for what, extra in todo:
         print(f"\nno {what} yet, running Mask2Former (first run downloads the model)")
