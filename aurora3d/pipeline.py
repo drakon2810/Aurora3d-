@@ -86,10 +86,11 @@ def run(scene_dir, out_dir, cfg):
     semantic, votes, n_obs = project_labels(scene, vertices, normals, vote_cfg, progress=tqdm)
     print(f"projection ({vote_cfg.weighting}): {np.mean(n_obs > 0):.1%} of vertices observed")
 
-    ic = cfg["instances"]
-    instance = cluster_instances(vertices, semantic, ic["eps"], ic["min_samples"], ic["min_vertices"])
+    instance, n_mask_frames = cluster_instances(vertices, semantic, **cfg["instances"], scene=scene,
+                                                cfg=vote_cfg, progress=tqdm)
     instances = instance_summary(vertices, semantic, instance)
-    print(f"instances: {len(instances)}")
+    how = f"2D instance masks from {n_mask_frames} frames" if n_mask_frames else "geometry only"
+    print(f"instances: {len(instances)} ({how})")
 
     metrics = evaluate(scene, vertices, semantic, instance, cfg)
     if metrics:

@@ -1,7 +1,8 @@
 """Synthetic box-model room in the ScanNet frame layout.
 
 Segmentation is simulated by corrupting the GT label maps (boundaries,
-confused classes, random blobs, blurry frames), so the pipeline can be run
+confused classes, random blobs, blurry frames), and instance masks by eroding,
+dropping and sometimes merging the GT instances, so the pipeline can be run
 without ScanNet or a GPU.
 """
 
@@ -54,10 +55,12 @@ def _room_parts():
     add("bed", 4, (0.1, 2.3, 0), (2.1, 3.85, 0.5))
     add("bed", 4, (0.1, 3.85, 0), (2.1, 3.95, 1.0))
 
-    add("table", 5, (2.8, 1.4, 0.72), (4.0, 2.2, 0.76))
-    for x in (2.83, 3.92):
-        for y in (1.43, 2.12):
-            add("table", 5, (x, y, 0), (x + 0.05, y + 0.05, 0.72))
+    # two tables pushed together, and two cabinets side by side
+    for inst, x0, x1 in ((5, 2.8, 4.0), (11, 4.0, 4.9)):
+        add("table", inst, (x0, 1.4, 0.72), (x1, 2.2, 0.76))
+        for x in (x0 + 0.03, x1 - 0.08):
+            for y in (1.43, 2.12):
+                add("table", inst, (x, y, 0), (x + 0.05, y + 0.05, 0.72))
 
     for inst, (cx, cy, back) in ((6, (3.1, 1.05, -1)), (7, (3.7, 2.55, 1))):
         add("chair", inst, (cx - 0.22, cy - 0.22, 0.42), (cx + 0.22, cy + 0.22, 0.46))
@@ -68,6 +71,7 @@ def _room_parts():
         add("chair", inst, (cx - 0.22, by, 0.46), (cx + 0.22, by + 0.04, 0.9))
 
     add("cabinet", 8, (4.4, 3.3, 0), (4.95, 3.95, 1.8))
+    add("cabinet", 12, (4.4, 2.7, 0), (4.95, 3.3, 1.8))
     add("bookshelf", 9, (2.6, 3.65, 0), (3.4, 3.97, 1.9))
 
     add("sofa", 10, (0.1, 0.3, 0), (1.0, 2.0, 0.45))
@@ -195,6 +199,27 @@ def simulate_segmentation(label, inst, rng, blurry=False):
     return pred, conf
 
 
+def simulate_instances(label, inst, rng):
+    """Instance masks like a panoptic model gives them: class * 1000 + segment id, 0 = none.
+    Segment ids are random per frame, some instances are missed and some
+    instances of one class are merged into one segment."""
+    out = np.zeros(label.shape, np.uint16)
+    ids = [i for i in np.unique(inst) if i >= 0]
+    seg_ids = rng.permutation(len(ids)) + 1
+    first_of_class = {}
+    for i, k in zip(ids, seg_ids):
+        mask = inst == i
+        c = int(np.bincount(label[mask]).argmax())
+        if rng.random() < 0.1:
+            continue
+        if c in first_of_class and rng.random() < 0.25:
+            k = first_of_class[c]
+        first_of_class.setdefault(c, k)
+        mask = ndimage.binary_erosion(mask, iterations=2)
+        out[mask] = c * 1000 + k
+    return out
+
+
 def _sample_box_surface(lo, hi, n, rng):
     size = hi - lo
     areas = np.array([size[1] * size[2], size[0] * size[2], size[0] * size[1]] * 2)
@@ -227,8 +252,8 @@ def make_scene(out_dir, n_frames=120, simulate_seg=True, seed=0):
     for d in ("color", "depth", "pose", "intrinsic", "label", "gt"):
         (out / d).mkdir(parents=True, exist_ok=True)
     if simulate_seg:
-        (out / "seg").mkdir(exist_ok=True)
-        (out / "seg_conf").mkdir(exist_ok=True)
+        for d in ("seg", "seg_conf", "inst"):
+            (out / d).mkdir(exist_ok=True)
 
     mesh, tri_cls, tri_inst, parts = build_room()
     part_of_tri = np.repeat(np.arange(len(parts)), 12)
@@ -257,6 +282,7 @@ def make_scene(out_dir, n_frames=120, simulate_seg=True, seed=0):
             pred, conf = simulate_segmentation(label, inst, rng, blurry)
             Image.fromarray(pred).save(out / "seg" / f"{i}.png")
             Image.fromarray((conf * 255).astype(np.uint8)).save(out / "seg_conf" / f"{i}.png")
+            Image.fromarray(simulate_instances(label, inst, rng)).save(out / "inst" / f"{i}.png")
         if i == 0:
             Image.fromarray(colorize(label)).save(out / "preview_label.png")
 

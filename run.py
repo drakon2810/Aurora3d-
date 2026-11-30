@@ -138,20 +138,26 @@ def prepare_scene(py, args):
 
 
 def segment(py, scene, args):
-    if has_files(scene / "seg", "*.png") and not args.resegment:
-        return
-    print("\nno 2D segmentation yet, running Mask2Former (first run downloads the model)")
-    ensure_requirements(py, "requirements-seg.txt")
-    cmd = [py, SCRIPTS / "run_segmentation.py", "--scene", scene, "--step", args.frame_step]
-    if args.seg_model:
-        cmd += ["--model", args.seg_model]
-    if args.resegment:
-        cmd.append("--overwrite")
-    run(cmd)
+    """Runs the missing 2D steps, returns True if anything was computed."""
+    todo = []
+    if args.resegment or not has_files(scene / "seg", "*.png"):
+        todo.append(("2D segmentation", []))
+    if args.resegment or not (scene / "inst").is_dir():
+        todo.append(("instance masks", ["--instances"]))
+    for what, extra in todo:
+        print(f"\nno {what} yet, running Mask2Former (first run downloads the model)")
+        ensure_requirements(py, "requirements-seg.txt")
+        cmd = [py, SCRIPTS / "run_segmentation.py", "--scene", scene, "--step", args.frame_step] + extra
+        if args.seg_model and not extra:
+            cmd += ["--model", args.seg_model]
+        if args.resegment:
+            cmd.append("--overwrite")
+        run(cmd)
+    return bool(todo)
 
 
-def reconstruct(py, scene, out, args):
-    if (out / "meta.json").exists() and not (args.recompute or args.resegment):
+def reconstruct(py, scene, out, args, changed=False):
+    if (out / "meta.json").exists() and not (args.recompute or changed):
         print(f"\nresults already in {out.relative_to(ROOT)}, use --recompute to redo them")
         return
     if args.recompute:
@@ -222,8 +228,8 @@ def main():
     if args.frame_step is None:
         n = len(list((scene / "depth").glob("*.png")))
         args.frame_step = max(1, round(n / 400))
-    segment(py, scene, args)
-    reconstruct(py, scene, out, args)
+    changed = segment(py, scene, args)
+    reconstruct(py, scene, out, args, changed)
 
     if not args.no_viewer:
         serve(args.port, f"viewer/?data=../output/{scene.name}", not args.no_browser)

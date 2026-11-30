@@ -15,6 +15,7 @@ class Frame:
     pose: np.ndarray
     seg: np.ndarray | None = None
     seg_conf: np.ndarray | None = None
+    inst: np.ndarray | None = None
 
 
 def read_matrix(path):
@@ -45,6 +46,10 @@ class FrameScene:
         seg_dir = self.root / "seg"
         return seg_dir.is_dir() and any(seg_dir.glob("*.png"))
 
+    def has_instances(self):
+        inst_dir = self.root / "inst"
+        return inst_dir.is_dir() and any(inst_dir.glob("*.png"))
+
     def color_path(self, fid):
         for ext in ("jpg", "png"):
             p = self._path("color", fid, ext)
@@ -68,6 +73,9 @@ class FrameScene:
             conf_path = self._path("seg_conf", fid, "png")
             if conf_path.exists():
                 frame.seg_conf = self._resize(Image.open(conf_path), nearest=True).astype(np.float32) / 255.0
+            inst_path = self._path("inst", fid, "png")
+            if inst_path.exists():
+                frame.inst = self._resize(Image.open(inst_path), nearest=True)
         return frame
 
     def iter_frames(self, step=1, with_seg=True):
