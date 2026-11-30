@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from aurora3d.instances import cluster_instances, instance_summary
 from aurora3d.labels import SCANNET20
 from aurora3d.io.frames import FrameScene
 from aurora3d.projection import VoteConfig, project_labels
+from aurora3d.texture import bake_texture, write_glb
 
 
 def load_config(path=None, **overrides):
@@ -29,15 +31,17 @@ def load_config(path=None, **overrides):
 def build_mesh(scene, cfg, out_dir):
     rc = cfg["reconstruction"]
     cached = out_dir / "mesh_tsdf.ply"
+    params = out_dir / "mesh_tsdf.json"
     if rc["mesh"] != "tsdf":
         return o3d.io.read_triangle_mesh(str(rc["mesh"]))
-    if cached.exists():
+    if cached.exists() and params.exists() and json.loads(params.read_text()) == rc:
         print(f"using cached mesh {cached}")
         return o3d.io.read_triangle_mesh(str(cached))
     mesh, n = tsdf.integrate(scene, rc["voxel_size"], rc["sdf_trunc"], rc["depth_trunc"], rc["frame_step"])
     mesh = tsdf.clean(mesh, rc["min_triangles"])
     print(f"tsdf: {n} frames -> {len(mesh.vertices)} vertices, {len(mesh.triangles)} triangles")
     o3d.io.write_triangle_mesh(str(cached), mesh)
+    params.write_text(json.dumps(rc))
     return mesh
 
 
@@ -96,9 +100,19 @@ def run(scene_dir, out_dir, cfg):
     if metrics:
         print_metrics(metrics)
 
+    texture = None
+    if cfg["texture"]["enabled"]:
+        t1 = time.time()
+        size = cfg["texture"]["size"]
+        tex_cfg = dataclasses.replace(vote_cfg, frame_step=cfg["texture"]["frame_step"])
+        tex, uv, tri = bake_texture(scene, mesh, tex_cfg, size, progress=tqdm)
+        write_glb(out_dir / "textured.glb", vertices, tri, uv, tex)
+        texture = "textured.glb"
+        print(f"texture: {size}x{size} atlas in {time.time() - t1:.0f}s")
+
     np.savez_compressed(out_dir / "labels.npz", semantic=semantic, instance=instance, votes=votes.astype(np.float32), n_obs=n_obs)
     export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics,
-                      scene.name, estimate_up(scene, normals, semantic))
+                      scene.name, estimate_up(scene, normals, semantic), texture)
     (out_dir / "metrics.json").write_text(json.dumps({"config": cfg, "metrics": metrics}, indent=1))
     print(f"done in {time.time() - t0:.0f}s -> {out_dir}")
     return metrics

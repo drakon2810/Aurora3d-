@@ -13,6 +13,7 @@ Only the standard library is used here, everything else goes into .venv.
 import argparse
 import functools
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -157,8 +158,18 @@ def segment(py, scene, args):
     return bool(todo)
 
 
+def settings_changed(out, args):
+    try:
+        cfg = json.loads((out / "metrics.json").read_text())["config"]
+        if args.voxel and abs(cfg["reconstruction"]["voxel_size"] - args.voxel) > 1e-9:
+            return True
+        return cfg.get("texture", {}).get("enabled", False) == args.no_texture
+    except (OSError, ValueError, KeyError):
+        return True
+
+
 def reconstruct(py, scene, out, args, changed=False):
-    if (out / "meta.json").exists() and not (args.recompute or changed):
+    if (out / "meta.json").exists() and not (args.recompute or changed or settings_changed(out, args)):
         print(f"\nresults already in {out.relative_to(ROOT)}, use --recompute to redo them")
         return
     if args.recompute:
@@ -167,6 +178,10 @@ def reconstruct(py, scene, out, args, changed=False):
            "--weighting", args.weighting, "--frame-step", args.frame_step]
     if args.mesh:
         cmd += ["--mesh", Path(args.mesh).resolve()]
+    if args.voxel:
+        cmd += ["--voxel", args.voxel]
+    if args.no_texture:
+        cmd.append("--no-texture")
     run(cmd)
 
 
@@ -206,6 +221,9 @@ def main():
     src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
     ap.add_argument("--max-frames", type=int, help="convert at most this many frames")
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
+    ap.add_argument("--voxel", type=float, help="TSDF voxel size in m, e.g. 0.01 for a finer mesh (default 0.02)")
+    ap.add_argument("--no-texture", action="store_true", help="skip the texture atlas, the viewer then shows vertex colours")
+    ap.add_argument("--out", help="name of the result folder in output/ (default: scene name)")
     ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
     ap.add_argument("--frame-step", type=int, help="use every n-th frame for segmentation and projection "
                                                     "(default: about 400 frames per scene)")
@@ -225,7 +243,7 @@ def main():
         return
 
     scene = prepare_scene(py, args)
-    out = ROOT / "output" / scene.name
+    out = ROOT / "output" / (args.out or scene.name)
     if args.frame_step is None:
         n = len(list((scene / "depth").glob("*.png")))
         args.frame_step = max(1, round(n / 400))
@@ -233,7 +251,7 @@ def main():
     reconstruct(py, scene, out, args, changed)
 
     if not args.no_viewer:
-        serve(args.port, f"viewer/?data=../output/{scene.name}", not args.no_browser)
+        serve(args.port, f"viewer/?data=../output/{out.name}", not args.no_browser)
 
 
 if __name__ == "__main__":

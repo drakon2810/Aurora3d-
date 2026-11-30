@@ -17,7 +17,8 @@ def write_ply(path, vertices, colors, triangles):
     PlyData([PlyElement.describe(v, "vertex"), PlyElement.describe(f, "face")]).write(str(path))
 
 
-def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics=None, name="", up=(0, 0, 1)):
+def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics=None, name="", up=(0, 0, 1),
+                      texture=None):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_ply(out / "mesh.ply", vertices, colors, triangles)
@@ -31,5 +32,7 @@ def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, 
         "instances": instances,
         "metrics": metrics or {},
     }
+    if texture:
+        meta["texture"] = texture
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     return out

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const params = new URLSearchParams(location.search);
 const dataUrl = (params.get('data') || '../output/synthetic_room').replace(/\/$/, '');
@@ -32,7 +33,9 @@ const state = {
   hideWalls: false,
 };
 
-let mesh, geometry, meta, semantic, instance, rgbColors, fullIndex, noWallIndex;
+let mesh, geometry, meta, semantic, instance, rgbColors, fullIndex, noWallIndex, keptTriangles;
+// textured copy of the mesh (same triangles in the same order), shown in RGB mode
+let textured = null, texFullIndex = null, texNoWallIndex = null;
 const instanceById = new Map();
 let bboxHelper = null;
 
@@ -78,16 +81,42 @@ function buildIndices() {
   fullIndex = geometry.index.array;
   const wall = meta.classes.findIndex((c) => c.name === 'wall');
   const kept = [];
+  keptTriangles = [];
   for (let t = 0; t < fullIndex.length; t += 3) {
     const a = fullIndex[t], b = fullIndex[t + 1], c = fullIndex[t + 2];
     if (semantic[a] === wall && semantic[b] === wall && semantic[c] === wall) continue;
     kept.push(a, b, c);
+    keptTriangles.push(t);
   }
   noWallIndex = new Uint32Array(kept);
 }
 
 function applyWallVisibility() {
   geometry.setIndex(new THREE.BufferAttribute(state.hideWalls ? noWallIndex : fullIndex, 1));
+  if (textured) {
+    textured.geometry.setIndex(new THREE.BufferAttribute(state.hideWalls ? texNoWallIndex : texFullIndex, 1));
+  }
+}
+
+function showMeshes() {
+  // the vertex-coloured mesh stays in the scene for picking even when hidden
+  const useTexture = state.mode === 'rgb' && textured !== null;
+  mesh.visible = !useTexture;
+  if (textured) textured.visible = useTexture;
+}
+
+async function loadTexture() {
+  const gltf = await new GLTFLoader().loadAsync(`${dataUrl}/${meta.texture}`);
+  gltf.scene.traverse((o) => { if (o.isMesh && !textured) textured = o; });
+  if (!textured) return;
+  const map = textured.material.map;
+  if (map) map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  texFullIndex = textured.geometry.index.array;
+  texNoWallIndex = new Uint32Array(keptTriangles.length * 3);
+  keptTriangles.forEach((t, i) => texNoWallIndex.set(texFullIndex.subarray(t, t + 3), 3 * i));
+  scene.add(textured);
+  applyWallVisibility();
+  showMeshes();
 }
 
 function select(id, focus = false) {
@@ -223,7 +252,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 });
 
 document.querySelectorAll('input[name=mode]').forEach((el) => {
-  el.addEventListener('change', () => { state.mode = el.value; updateColors(); });
+  el.addEventListener('change', () => { state.mode = el.value; updateColors(); showMeshes(); });
 });
 document.getElementById('hide-walls').addEventListener('change', (e) => {
   state.hideWalls = e.target.checked;
@@ -276,11 +305,21 @@ async function load() {
   mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide }));
   scene.add(mesh);
 
+  if (meta.texture) {
+    state.mode = 'rgb';
+    document.querySelector('input[name=mode][value=rgb]').checked = true;
+  }
   buildIndices();
   buildPanels();
   updateColors();
   setupCamera();
   statusEl.textContent = `${n.toLocaleString()} vertices · ${meta.instances.length} objects · click to select`;
+  if (meta.texture) {
+    loadTexture().catch((err) => {
+      console.error(err);
+      statusEl.textContent = `texture failed to load: ${err.message}`;
+    });
+  }
 }
 
 load().catch((err) => {

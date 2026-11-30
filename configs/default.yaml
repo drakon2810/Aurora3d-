@@ -29,3 +29,8 @@ instances:
 
 evaluation:
   max_dist: 0.05
+
+texture:
+  enabled: true         # bake a texture atlas from the frames (textured.glb for the viewer)
+  size: 4096            # atlas side, px
+  frame_step: 2         # frames to choose the colour from
