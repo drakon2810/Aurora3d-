@@ -22,7 +22,9 @@ projection:
 instances:
   cell: 0.1             # voxel cell size for grouping, m
   merge_gap: 0.2        # pieces of one class closer than this can join
-  prior: 0.1            # link weight between neighbouring cells before 2D masks vote
+  prior: 0.1            # link weight between touching cells before 2D masks vote
+  diff_weight: 2.0      # how much one frame seeing two cells as different objects counts
+  min_cell_vertices: 8  # sparser cells are noise
   min_vertices: 800
 
 evaluation:

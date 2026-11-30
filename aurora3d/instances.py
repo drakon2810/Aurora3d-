@@ -9,8 +9,9 @@ from aurora3d.projection import visible_vertices
 R = 1 << 16  # cell key layout: class | x | y | z, 16 bits each
 
 
-def voxel_cells(vertices, labels, cell):
+def voxel_cells(vertices, labels, cell, min_cell_vertices=1):
     """Put object (non wall/floor) vertices into voxel cells of one class each.
+    Cells with fewer than `min_cell_vertices` vertices are dropped as noise.
     Returns the cell of every vertex (-1 for none) and the sorted cell keys."""
     things = np.array([name not in STUFF_CLASSES for name in SCANNET20] + [False] * (256 - len(SCANNET20)))
     idx = np.flatnonzero(things[labels])
@@ -20,8 +21,13 @@ def voxel_cells(vertices, labels, cell):
     q = np.floor(vertices[idx] / cell).astype(np.int64)
     q -= q.min(0) - 8
     keys = ((labels[idx].astype(np.int64) * R + q[:, 0]) * R + q[:, 1]) * R + q[:, 2]
-    keys, cell_of[idx] = np.unique(keys, return_inverse=True)
-    return cell_of, keys
+    keys, inv, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    keep = counts >= min_cell_vertices
+    new_id = np.cumsum(keep) - 1
+    inv = inv.ravel()
+    ok = keep[inv]
+    cell_of[idx[ok]] = new_id[inv[ok]]
+    return cell_of, keys[keep]
 
 
 def cell_class(keys):
@@ -29,8 +35,9 @@ def cell_class(keys):
 
 
 def cell_pairs(keys, reach):
-    """Pairs of cells of the same class at most `reach` cells apart."""
-    a, b = [], []
+    """Pairs of cells of the same class at most `reach` cells apart,
+    and whether the two cells touch."""
+    a, b, touch = [], [], []
     for dx in range(-reach, reach + 1):
         for dy in range(-reach, reach + 1):
             for dz in range(-reach, reach + 1):
@@ -41,7 +48,8 @@ def cell_pairs(keys, reach):
                 hit = np.flatnonzero(keys[j] == nb)
                 a.append(hit)
                 b.append(j[hit])
-    return np.concatenate(a), np.concatenate(b)
+                touch.append(np.full(len(hit), max(abs(dx), abs(dy), abs(dz)) <= 1))
+    return np.concatenate(a), np.concatenate(b), np.concatenate(touch)
 
 
 def mask_observations(scene, vertices, cell_of, keys, cfg, min_vertices=3, progress=None):
@@ -139,25 +147,27 @@ def contract(n, a, b, w):
         parent = up
 
 
-def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, min_vertices=800,
-                      scene=None, cfg=None, progress=None):
+def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff_weight=2.0,
+                      min_cell_vertices=8, min_vertices=800, scene=None, cfg=None, progress=None):
     """Split each object class into instances. Walls/floor stay -1.
 
     Vertices are grouped into voxel cells, neighbouring cells of one class
     (up to `merge_gap` apart, so pieces split by small holes join up) are linked.
-    Every link starts with a small positive `prior`, so without instance masks
-    all linked cells merge. With masks a link also gets +1 for every frame
-    where both cells fall into the same 2D segment and -1 where they fall into
-    different ones, and groups merge while the mean link weight between them
-    is positive.
+    Without instance masks every link gets a small positive `prior`, so all
+    linked cells merge. With masks only touching cells get the prior, and a
+    link gets +1 for every frame where both cells fall into the same 2D
+    segment and -`diff_weight` where they fall into different ones (the
+    network often sees two objects standing together as one, rarely one
+    object as two, so a split counts more). Groups merge while the mean link
+    weight between them is positive.
     """
     vertices = np.asarray(vertices, dtype=np.float64)
     instance = np.full(len(vertices), -1, dtype=np.int32)
-    cell_of, keys = voxel_cells(vertices, labels, cell)
+    cell_of, keys = voxel_cells(vertices, labels, cell, min_cell_vertices)
     if len(keys) == 0:
         return instance, 0
 
-    a, b = cell_pairs(keys, max(1, int(np.ceil(merge_gap / cell))))
+    a, b, touch = cell_pairs(keys, max(1, int(np.ceil(merge_gap / cell))))
     w = np.full(len(a), prior)
     n_frames = 0
     obs = None
@@ -168,7 +178,7 @@ def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, min_
         n_frames = seen.shape[1]
         same = _row_dot(segment, a, b)
         both = _row_dot(seen, a, b)
-        w += 2 * same - both
+        w = prior * touch + same - diff_weight * (both - same)
 
     group = contract(len(keys), a, b, w)
     vg = group[cell_of[cell_of >= 0]]
