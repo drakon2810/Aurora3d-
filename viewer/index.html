@@ -25,7 +25,9 @@
       <option value="instance">Objects</option>
     </select>
     <label><input type="checkbox" id="hide-walls"> hide walls and ceiling</label>
+    <label id="patches-box" hidden><input type="checkbox" id="show-patches" checked> floor under objects</label>
     <button id="reset-camera">Reset camera</button>
+    <button id="reset-all">Put all objects back</button>
     <span id="status">loading...</span>
   </div>
 
@@ -47,6 +49,12 @@
   <div id="selection" hidden>
     <b>Selected object</b>
     <div id="selection-info"></div>
+    <div id="move-box">
+      <button id="mode-move">Move</button>
+      <button id="mode-rotate">Rotate</button>
+      <button id="reset-object">Put back</button>
+      <p id="move-help"></p>
+    </div>
     <button id="clear-selection">Close</button>
   </div>
 

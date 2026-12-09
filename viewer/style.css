@@ -106,6 +106,21 @@ body {
   margin: 6px 0;
 }
 
+#move-box {
+  margin-bottom: 6px;
+}
+
+#move-box button.active {
+  font-weight: bold;
+  background: yellow;
+}
+
+#move-help {
+  margin: 4px 0 0 0;
+  font-size: 12px;
+  color: #555;
+}
+
 @media (max-width: 700px) {
   #sidebar { top: auto; height: 35%; width: auto; right: 0; border-right: 0; border-top: 2px solid #888; }
   #app { left: 0; bottom: 35%; }

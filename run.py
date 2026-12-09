@@ -192,6 +192,15 @@ def refine_depth(py, scene, args):
     return True
 
 
+def inpaint(py, out):
+    """LaMa paints the floor under the furniture, the viewer shows it when an object is moved."""
+    if "floor_patches" in json.loads((out / "meta.json").read_text()):
+        return
+    print("\npainting the floor under the furniture with LaMa (first run downloads the model, 93 MB)")
+    ensure_requirements(py, "requirements-inpaint.txt")
+    run([py, SCRIPTS / "inpaint_floor.py", "--out", out])
+
+
 def settings_changed(out, args):
     try:
         cfg = json.loads((out / "metrics.json").read_text())["config"]
@@ -265,6 +274,8 @@ def main():
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
     ap.add_argument("--voxel", type=float, help="TSDF voxel size in m, e.g. 0.01 for a finer mesh (default 0.02)")
     ap.add_argument("--no-texture", action="store_true", help="skip the texture atlas, the viewer then shows vertex colours")
+    ap.add_argument("--inpaint", action="store_true",
+                    help="paint the floor under the furniture with LaMa, so moved objects leave no hole in the viewer")
     ap.add_argument("--out", help="name of the result folder in output/ (default: scene name)")
     ap.add_argument("--weighting", choices=["uniform", "weighted"], default="weighted")
     ap.add_argument("--frame-step", type=int, help="use every n-th frame for segmentation and projection "
@@ -295,6 +306,8 @@ def main():
     if args.refine_depth:
         changed = refine_depth(py, scene, args) or changed
     reconstruct(py, scene, out, args, changed)
+    if args.inpaint:
+        inpaint(py, out)
 
     if not args.no_viewer:
         serve(args.port, f"viewer/?data=../output/{out.name}", not args.no_browser)

@@ -1,6 +1,7 @@
 import json
 import struct
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 import open3d as o3d
@@ -375,3 +376,22 @@ def write_glb(path, vertices, triangles, uv, texture, quality=90):
         f.write(struct.pack("<4sII", b"glTF", 2, total))
         f.write(struct.pack("<I4s", len(js), b"JSON") + js)
         f.write(struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+
+
+def read_glb(path):
+    """Corner uv (glTF convention, v down) per triangle and the atlas of a file from write_glb."""
+    data = Path(path).read_bytes()
+    n = struct.unpack_from("<I", data, 12)[0]
+    gltf = json.loads(data[20:20 + n])
+    blob = data[20 + n + 8:]
+
+    def view(item):
+        v = gltf["bufferViews"][item["bufferView"]]
+        start = v.get("byteOffset", 0)
+        return blob[start:start + v["byteLength"]]
+
+    prim = gltf["meshes"][0]["primitives"][0]
+    tc = np.frombuffer(view(gltf["accessors"][prim["attributes"]["TEXCOORD_0"]]), np.float32).reshape(-1, 2)
+    index = np.frombuffer(view(gltf["accessors"][prim["indices"]]), np.uint32)
+    atlas = np.asarray(Image.open(BytesIO(view(gltf["images"][0]))).convert("RGB"))
+    return tc[index].reshape(-1, 3, 2), atlas

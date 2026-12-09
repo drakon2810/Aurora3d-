@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 
 const params = new URLSearchParams(location.search);
 const dataUrl = (params.get('data') || '../output/synthetic_room').replace(/\/$/, '');
@@ -26,6 +27,7 @@ scene.add(sun);
 
 const camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.01, 200);
 let controls = null;
+let transform = null;
 
 const state = {
   mode: 'semantic',
@@ -33,11 +35,21 @@ const state = {
   hideWalls: false,
 };
 
-let mesh, geometry, meta, semantic, instance, rgbColors, fullIndex, noWallIndex, keptTriangles;
+let mesh, geometry, meta, semantic, instance, rgbColors, allIndex, fullIndex, noWallIndex;
+// triangles left in the room after the objects are cut out, with and without walls
+let roomTriangles, noWallTriangles;
 // textured copy of the mesh (same triangles in the same order), shown in RGB mode
 let textured = null, texFullIndex = null, texNoWallIndex = null;
 const instanceById = new Map();
 let bboxHelper = null;
+
+// every object is its own mesh, so it can be moved. Its holder sits in floorFrame,
+// whose y axis is the room's up, so moving in x/z keeps it on the floor
+const floorFrame = new THREE.Group();
+const objects = new Map();
+const objectTriangles = new Map();
+const patches = new Map();
+let gizmoClicked = false;
 
 function instanceColor(id) {
   const c = new THREE.Color();
@@ -77,19 +89,173 @@ function updateColors() {
   attr.needsUpdate = true;
 }
 
+// a triangle belongs to an object when at least two of its corners do
+function triangleOwner(a, b, c) {
+  const ia = instance[a], ib = instance[b], ic = instance[c];
+  if (ia >= 0 && (ia === ib || ia === ic)) return ia;
+  if (ib >= 0 && ib === ic) return ib;
+  return -1;
+}
+
+function pickTriangles(index, triangles) {
+  const out = new Uint32Array(triangles.length * 3);
+  triangles.forEach((t, i) => out.set(index.subarray(t, t + 3), 3 * i));
+  return out;
+}
+
 function buildIndices() {
-  fullIndex = geometry.index.array;
+  allIndex = geometry.index.array;
   const hidden = new Uint8Array(256);
   meta.classes.forEach((c) => { if (HIDDEN_CLASSES.includes(c.name)) hidden[c.id] = 1; });
-  const kept = [];
-  keptTriangles = [];
-  for (let t = 0; t < fullIndex.length; t += 3) {
-    const a = fullIndex[t], b = fullIndex[t + 1], c = fullIndex[t + 2];
-    if (hidden[semantic[a]] && hidden[semantic[b]] && hidden[semantic[c]]) continue;
-    kept.push(a, b, c);
-    keptTriangles.push(t);
+  roomTriangles = [];
+  noWallTriangles = [];
+  for (let t = 0; t < allIndex.length; t += 3) {
+    const a = allIndex[t], b = allIndex[t + 1], c = allIndex[t + 2];
+    const owner = triangleOwner(a, b, c);
+    if (owner >= 0) {
+      if (!objectTriangles.has(owner)) objectTriangles.set(owner, []);
+      objectTriangles.get(owner).push(t);
+      continue;
+    }
+    roomTriangles.push(t);
+    if (!(hidden[semantic[a]] && hidden[semantic[b]] && hidden[semantic[c]])) noWallTriangles.push(t);
   }
-  noWallIndex = new Uint32Array(kept);
+  fullIndex = pickTriangles(allIndex, roomTriangles);
+  noWallIndex = pickTriangles(allIndex, noWallTriangles);
+}
+
+function buildObjects() {
+  const up = new THREE.Vector3(...(meta.up || [0, 0, 1])).normalize();
+  floorFrame.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+  scene.add(floorFrame);
+  const toLocal = floorFrame.quaternion.clone().invert();
+  const pos = geometry.getAttribute('position');
+  const v = new THREE.Vector3();
+
+  for (const [id, triangles] of objectTriangles) {
+    const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+    const max = min.clone().negate();
+    const worldBox = new THREE.Box3();
+    for (const t of triangles) {
+      for (let k = 0; k < 3; k++) {
+        v.fromBufferAttribute(pos, allIndex[t + k]);
+        worldBox.expandByPoint(v);
+        v.applyQuaternion(toLocal);
+        min.min(v);
+        max.max(v);
+      }
+    }
+    // the object turns around its bottom centre
+    const pivot = new THREE.Vector3((min.x + max.x) / 2, min.y, (min.z + max.z) / 2);
+    const size = max.clone().sub(min);
+    const holder = new THREE.Group();
+    holder.position.copy(pivot);
+    floorFrame.add(holder);
+
+    // undoes floorFrame and holder, so the mesh keeps the room coordinates until moved
+    const inner = new THREE.Group();
+    inner.matrixAutoUpdate = false;
+    inner.matrix.makeRotationFromQuaternion(toLocal)
+      .premultiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z));
+    holder.add(inner);
+
+    const geo = new THREE.BufferGeometry();
+    for (const name of ['position', 'color', 'normal']) geo.setAttribute(name, geometry.getAttribute(name));
+    geo.setIndex(new THREE.BufferAttribute(pickTriangles(allIndex, triangles), 1));
+    geo.boundingBox = worldBox;
+    geo.boundingSphere = worldBox.getBoundingSphere(new THREE.Sphere());
+    const objMesh = new THREE.Mesh(geo, mesh.material);
+    objMesh.userData.id = id;
+    inner.add(objMesh);
+
+    const box = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z)),
+      new THREE.LineBasicMaterial({ color: 0xffcc33 }));
+    box.position.set(0, size.y / 2, 0);
+    box.visible = false;
+    holder.add(box);
+
+    objects.set(id, { holder, inner, mesh: objMesh, texMesh: null, pivot, size, box, worldBox, triangles });
+  }
+}
+
+function addTexturedObjects() {
+  const texAll = textured.geometry.index.array;
+  for (const obj of objects.values()) {
+    const geo = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(textured.geometry.attributes)) geo.setAttribute(name, attr);
+    geo.setIndex(new THREE.BufferAttribute(pickTriangles(texAll, obj.triangles), 1));
+    geo.boundingBox = obj.worldBox;
+    geo.boundingSphere = obj.mesh.geometry.boundingSphere;
+    obj.texMesh = new THREE.Mesh(geo, textured.material);
+    obj.inner.add(obj.texMesh);
+  }
+}
+
+function putBack(obj) {
+  obj.holder.position.copy(obj.pivot);
+  obj.holder.rotation.set(0, 0, 0);
+}
+
+function setMoveMode(mode) {
+  transform.setMode(mode);
+  transform.showX = mode === 'translate';
+  transform.showY = mode === 'rotate';
+  transform.showZ = mode === 'translate';
+  document.getElementById('mode-move').classList.toggle('active', mode === 'translate');
+  document.getElementById('mode-rotate').classList.toggle('active', mode === 'rotate');
+  document.getElementById('move-help').textContent = mode === 'translate'
+    ? 'Drag the arrows or the square between them to move it along the floor.'
+    : 'Drag the ring to turn it.';
+}
+
+function whiteCopy(image) {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < data.data.length; i += 4) {
+    data.data[i] = data.data[i + 1] = data.data[i + 2] = 255;
+  }
+  ctx.putImageData(data, 0, 0);
+  return new THREE.CanvasTexture(canvas);
+}
+
+async function loadPatches() {
+  const loader = new THREE.TextureLoader();
+  for (const p of meta.floor_patches) {
+    const tex = await loader.loadAsync(`${dataUrl}/${p.image}`);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(p.corners.flat(), 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.computeVertexNormals();
+    // photo of the floor in RGB mode, plain floor colour in the other modes
+    const photo = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
+    const plain = new THREE.MeshLambertMaterial({ map: whiteCopy(tex.image), alphaTest: 0.5, side: THREE.DoubleSide });
+    const quad = new THREE.Mesh(geo, photo);
+    quad.visible = document.getElementById('show-patches').checked;
+    scene.add(quad);
+    patches.set(p.id, { quad, photo, plain });
+  }
+  document.getElementById('patches-box').hidden = false;
+  updatePatches();
+}
+
+function updatePatches() {
+  const floor = meta.classes.find((c) => c.name === 'floor');
+  for (const p of patches.values()) {
+    if (state.mode === 'rgb') {
+      p.quad.material = p.photo;
+    } else {
+      p.plain.color.setRGB(...(state.mode === 'semantic' && floor ? classColor(floor.id) : [0.55, 0.55, 0.55]));
+      p.quad.material = p.plain;
+    }
+  }
 }
 
 function applyWallVisibility() {
@@ -104,6 +270,10 @@ function showMeshes() {
   const useTexture = state.mode === 'rgb' && textured !== null;
   mesh.visible = !useTexture;
   if (textured) textured.visible = useTexture;
+  for (const obj of objects.values()) {
+    obj.mesh.visible = !useTexture;
+    if (obj.texMesh) obj.texMesh.visible = useTexture;
+  }
 }
 
 async function loadTexture() {
@@ -112,10 +282,11 @@ async function loadTexture() {
   if (!textured) return;
   const map = textured.material.map;
   if (map) map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  texFullIndex = textured.geometry.index.array;
-  texNoWallIndex = new Uint32Array(keptTriangles.length * 3);
-  keptTriangles.forEach((t, i) => texNoWallIndex.set(texFullIndex.subarray(t, t + 3), 3 * i));
+  const texAll = textured.geometry.index.array;
+  texFullIndex = pickTriangles(texAll, roomTriangles);
+  texNoWallIndex = pickTriangles(texAll, noWallTriangles);
   scene.add(textured);
+  addTexturedObjects();
   applyWallVisibility();
   showMeshes();
 }
@@ -129,17 +300,31 @@ function select(id, focus = false) {
   document.querySelectorAll('#objects li').forEach((li) => {
     li.classList.toggle('active', Number(li.dataset.id) === id);
   });
+  for (const obj of objects.values()) obj.box.visible = false;
+  if (transform) transform.detach();
 
   const box = document.getElementById('selection');
   if (id === null) {
     box.hidden = true;
   } else {
     const inst = instanceById.get(id);
-    const min = new THREE.Vector3(...inst.bbox_min);
-    const max = new THREE.Vector3(...inst.bbox_max);
-    const size = max.clone().sub(min);
-    bboxHelper = new THREE.Box3Helper(new THREE.Box3(min, max), 0xffcc33);
-    scene.add(bboxHelper);
+    const obj = objects.get(id);
+    let size, center;
+    if (obj) {
+      // the size is measured along the floor and up, so it stays the same when the object turns
+      size = obj.size.clone();
+      center = obj.holder.localToWorld(new THREE.Vector3(0, size.y / 2, 0));
+      obj.box.visible = true;
+      transform.attach(obj.holder);
+    } else {
+      const min = new THREE.Vector3(...inst.bbox_min);
+      const max = new THREE.Vector3(...inst.bbox_max);
+      size = max.clone().sub(min);
+      center = min.clone().add(max).multiplyScalar(0.5);
+      bboxHelper = new THREE.Box3Helper(new THREE.Box3(min, max), 0xffcc33);
+      scene.add(bboxHelper);
+    }
+    document.getElementById('move-box').hidden = !obj;
     box.hidden = false;
     document.getElementById('selection-info').innerHTML = `
       <table border="1">
@@ -149,7 +334,6 @@ function select(id, focus = false) {
         <tr><td>Size, m</td><td>${size.x.toFixed(2)} x ${size.y.toFixed(2)} x ${size.z.toFixed(2)}</td></tr>
       </table>`;
     if (focus) {
-      const center = min.clone().add(max).multiplyScalar(0.5);
       const offset = camera.position.clone().sub(controls.target);
       controls.target.copy(center);
       camera.position.copy(center).add(offset.setLength(Math.max(1.5, size.length() * 2)));
@@ -210,6 +394,12 @@ function setupCamera() {
   if (!controls) {
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    transform = new TransformControls(camera, renderer.domElement);
+    transform.setSpace('local');
+    transform.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
+    transform.addEventListener('mouseDown', () => { gizmoClicked = true; });
+    scene.add(transform.getHelper());
+    setMoveMode('translate');
   }
 
   geometry.computeBoundingSphere();
@@ -229,18 +419,26 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let downAt = null;
 
-renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downAt = [e.clientX, e.clientY];
+  gizmoClicked = false;
+});
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!mesh || !downAt) return;
   const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]);
   downAt = null;
-  if (moved > 4) return;
+  if (moved > 4 || gizmoClicked) return;
   const rect = renderer.domElement.getBoundingClientRect();
   pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(mesh, false)[0];
+  const pickable = [mesh, ...[...objects.values()].map((o) => o.mesh)];
+  const hit = raycaster.intersectObjects(pickable, false)[0];
   if (!hit) {
     select(null);
+    return;
+  }
+  if (hit.object.userData.id !== undefined) {
+    select(hit.object.userData.id);
     return;
   }
   const { a, b, c } = hit.face;
@@ -258,6 +456,16 @@ document.getElementById('mode').addEventListener('change', (e) => {
   state.mode = e.target.value;
   updateColors();
   showMeshes();
+  updatePatches();
+});
+document.getElementById('mode-move').addEventListener('click', () => setMoveMode('translate'));
+document.getElementById('mode-rotate').addEventListener('click', () => setMoveMode('rotate'));
+document.getElementById('reset-object').addEventListener('click', () => {
+  if (objects.has(state.selected)) putBack(objects.get(state.selected));
+});
+document.getElementById('reset-all').addEventListener('click', () => objects.forEach(putBack));
+document.getElementById('show-patches').addEventListener('change', (e) => {
+  patches.forEach((p) => { p.quad.visible = e.target.checked; });
 });
 document.getElementById('reset-camera').addEventListener('click', () => { if (mesh) setupCamera(); });
 document.getElementById('hide-walls').addEventListener('change', (e) => {
@@ -316,14 +524,22 @@ async function load() {
     document.getElementById('mode').value = 'rgb';
   }
   buildIndices();
+  applyWallVisibility();
+  buildObjects();
   buildPanels();
   updateColors();
   setupCamera();
-  statusEl.textContent = `${n} vertices, ${meta.instances.length} objects (click on an object to select it)`;
+  statusEl.textContent = `${n} vertices, ${meta.instances.length} objects (click on an object to select or move it)`;
   if (meta.texture) {
     loadTexture().catch((err) => {
       console.error(err);
       statusEl.textContent = `texture failed to load: ${err.message}`;
+    });
+  }
+  if (meta.floor_patches && meta.floor_patches.length) {
+    loadPatches().catch((err) => {
+      console.error(err);
+      statusEl.textContent = `floor patches failed to load: ${err.message}`;
     });
   }
 }
