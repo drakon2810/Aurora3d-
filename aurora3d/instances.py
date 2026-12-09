@@ -72,6 +72,8 @@ def mask_observations(scene, vertices, cell_of, keys, cfg, min_vertices=3, progr
         c = cell_of[idx]
         ok = c >= 0
         c = c[ok]
+        if len(c) == 0:  # the frame sees only walls, floor or ceiling
+            continue
         seg = frame.inst[v[ok], u[ok]].astype(np.int64)
         seg[seg >> 8 != cls[c]] = 0  # only segments of the cell's own class count
         total = np.bincount(c, minlength=n)

@@ -40,7 +40,7 @@ def test_gap_merge():
     assert len(set(inst)) == 2
 
 
-def _top_down_scene(root, n_frames=3, w=320, h=240, f=200.0):
+def _top_down_scene(root, n_frames=4, w=320, h=240, f=200.0):
     for d in ("color", "depth", "pose", "intrinsic", "seg", "inst"):
         (root / d).mkdir(parents=True)
     K = np.eye(4)
@@ -69,6 +69,10 @@ def test_masks_split_touching_tables(tmp_path):
     inst, n = cluster_instances(v, labels, min_vertices=100)
     assert n == 0 and len(set(inst)) == 1
 
+    # a frame that sees no object at all is skipped
+    away = np.loadtxt(scene.root / "pose" / "0.txt")
+    away[0, 3] = 50.0
+    np.savetxt(scene.root / "pose" / "0.txt", away)
     inst, n = cluster_instances(v, labels, min_vertices=100, scene=scene, cfg=cfg)
     assert n == 3
     assert len(set(inst)) == 2
