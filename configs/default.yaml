@@ -1,5 +1,6 @@
 reconstruction:
   mesh: tsdf            # "tsdf" or a path to an existing .ply mesh (e.g. ScanNet *_vh_clean_2.ply)
+  depth: depth          # folder with the depth maps, depth_refined after --refine-depth
   voxel_size: 0.02
   sdf_trunc: 0.08
   depth_trunc: 4.0

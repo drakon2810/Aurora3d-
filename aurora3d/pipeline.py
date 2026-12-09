@@ -76,10 +76,10 @@ def evaluate(scene, vertices, semantic, instance, cfg):
 
 def run(scene_dir, out_dir, cfg):
     t0 = time.time()
-    scene = FrameScene(scene_dir)
+    scene = FrameScene(scene_dir, cfg["reconstruction"].get("depth", "depth"))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"scene {scene.name}: {len(scene.frame_ids)} frames, {scene.width}x{scene.height}")
+    print(f"scene {scene.name}: {len(scene.frame_ids)} frames, {scene.width}x{scene.height}, depth from {scene.depth}/")
 
     mesh = build_mesh(scene, cfg, out_dir)
     if not mesh.has_vertex_normals():

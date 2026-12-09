@@ -30,6 +30,7 @@ aurora3d/
   synthetic.py      синтетическая тестовая комната
   tsdf.py           TSDF-реконструкция меша
   segmentation.py   Mask2Former → метки 150 классов ADE20K
+  depth_refine.py   Prompt Depth Anything: уточнение глубины iPhone
   projection.py     проекция меток на вершины и голосование
   instances.py      разделение на объекты
   texture.py        текстура из кадров, экспорт GLB
@@ -65,6 +66,7 @@ python3 run.py        # на Windows: python run.py
 | `python3 run.py --tum fr1_room` | реальная съёмка Kinect из TUM RGB-D, скачивается сама |
 | `python3 run.py --replica room0` | комната из Replica (версия NICE-SLAM), скачивается сама |
 | `python3 run.py --iphone ~/Downloads/scan.zip` | своя съёмка на iPhone с LiDAR (приложение Stray Scanner), zip или папка |
+| `--refine-depth` | только для iPhone: уточнить глубину сетью Prompt Depth Anything перед сборкой меша |
 | `python3 run.py --scannet scans/scene0000_00` | сцена ScanNet: распаковка `.sens`, сегментация, реконструкция |
 | `python3 run.py --scene data/my_scene` | своя сцена в формате кадров (см. «Формат сцены») |
 | `--weighting uniform` | простое большинство голосов вместо взвешенного |
@@ -136,6 +138,16 @@ python3 run.py --iphone ~/Downloads/scan.zip
 а Mask2Former обучен на обычных фото. Распакованная запись лежит в `data/downloads/iphone/`,
 сцена в `data/iphone_<имя zip>`.
 
+Глубина с лидара iPhone грубая (256×192), края мебели на ней размыты. С `--refine-depth` перед сборкой
+меша каждый кадр проходит через [Prompt Depth Anything](https://github.com/DepthAnything/PromptDA)
+(CVPR 2025): сеть смотрит на цветной кадр, а глубину лидара берёт как подсказку, поэтому масштаб
+остаётся метрическим, а края берутся из картинки. Результат лежит в `depth_refined/` рядом с `depth/`,
+меш и всё остальное считается в `output/<сцена>_refined`, так что можно сравнить с обычной сборкой.
+Дыры, которые телефон вообще не снял, сеть не заполняет. Модель `large` по умолчанию на GPU и Apple MPS,
+`small` на CPU, выбрать можно через `--depth-model small`. Веса скачиваются с Hugging Face при первом
+запуске, лицензия Apache-2.0. Для TUM и Replica эта опция не нужна: там нет подсказки с лидара,
+а у Replica глубина и так идеальная.
+
 ### ScanNet
 
 1. Получить доступ к ScanNet (подписать условия использования, придёт скрипт `download-scannet.py`).
@@ -156,6 +168,7 @@ python scripts/prepare_scannet.py --scan scans/scene0000_00 --out data/scene0000
 python scripts/prepare_dataset.py tum fr1_room
 python scripts/prepare_dataset.py replica room0
 python scripts/prepare_dataset.py iphone ~/Downloads/scan.zip
+python scripts/refine_depth.py --scene data/iphone_scan
 python scripts/run_segmentation.py --scene data/scene0000_00 --step 5
 python scripts/run_pipeline.py --scene data/scene0000_00 --weighting weighted
 python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/scene0000_00

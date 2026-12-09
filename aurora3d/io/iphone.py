@@ -105,7 +105,8 @@ def video_frames(path, wanted, width, height):
 def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_confidence=1):
     """width: colour and depth are stored at this width (before turning upright).
     The 256x192 LiDAR depth is scaled up with nearest neighbour so the labels and
-    the texture keep the detail of the colour image."""
+    the texture keep the detail of the colour image. The original LiDAR depth goes
+    to lidar/ as well, it is the prompt for refine_depth."""
     rec, out = find_recording(rec_dir), Path(out_dir)
     frames, poses, intrinsics = read_odometry(rec / "odometry.csv")
     keep = np.arange(0, len(frames), step)
@@ -128,7 +129,7 @@ def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_conf
     for _ in range(turns):
         K, turn, w, h = turn_clockwise(K, turn, w, h)
 
-    for d in ("color", "depth", "pose", "intrinsic"):
+    for d in ("color", "depth", "lidar", "pose", "intrinsic"):
         (out / d).mkdir(parents=True, exist_ok=True)
     K4 = np.eye(4)
     K4[:3, :3] = K
@@ -139,15 +140,17 @@ def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_conf
     by_frame = {frames[i]: i for i in keep}
     for fid, rgb in video_frames(rec / "rgb.mp4", by_frame, width, height):
         i = by_frame[fid]
-        depth = np.asarray(Image.open(rec / "depth" / f"{fid:06d}.png")).copy()
+        lidar = np.asarray(Image.open(rec / "depth" / f"{fid:06d}.png"))
+        depth = lidar.copy()
         conf_path = rec / "confidence" / f"{fid:06d}.png"
         if conf_path.exists():
             depth[np.asarray(Image.open(conf_path)) < min_confidence] = 0
         depth = np.asarray(Image.fromarray(depth).resize((width, height), Image.NEAREST))
-        rgb, depth = np.rot90(rgb, -turns), np.rot90(depth, -turns)
+        rgb, depth, lidar = (np.rot90(a, -turns) for a in (rgb, depth, lidar))
 
         Image.fromarray(np.ascontiguousarray(rgb)).save(out / "color" / f"{fid}.jpg", quality=95)
         Image.fromarray(np.ascontiguousarray(depth)).save(out / "depth" / f"{fid}.png")
+        Image.fromarray(np.ascontiguousarray(lidar)).save(out / "lidar" / f"{fid}.png")
         np.savetxt(out / "pose" / f"{fid}.txt", poses[i] @ turn, fmt="%f")
         n += 1
     return n

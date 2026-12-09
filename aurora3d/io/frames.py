@@ -25,16 +25,18 @@ def read_matrix(path):
 
 
 class FrameScene:
-    """Scene stored in the ScanNet SensReader export layout (see README)."""
+    """Scene stored in the ScanNet SensReader export layout (see README).
+    depth: folder with the depth maps, e.g. depth_refined for refined iPhone depth."""
 
-    def __init__(self, root):
+    def __init__(self, root, depth="depth"):
         self.root = Path(root)
-        if not (self.root / "depth").is_dir():
-            raise FileNotFoundError(f"{self.root} has no depth/ folder")
-        self.frame_ids = sorted(int(p.stem) for p in (self.root / "depth").glob("*.png"))
+        self.depth = depth
+        if not (self.root / depth).is_dir():
+            raise FileNotFoundError(f"{self.root} has no {depth}/ folder")
+        self.frame_ids = sorted(int(p.stem) for p in (self.root / depth).glob("*.png"))
         K = read_matrix(self.root / "intrinsic" / "intrinsic_depth.txt")
         self.intrinsic = K[:3, :3].astype(np.float64)
-        first = Image.open(self._path("depth", self.frame_ids[0], "png"))
+        first = Image.open(self._path(depth, self.frame_ids[0], "png"))
         self.width, self.height = first.size
 
     @property
@@ -73,7 +75,7 @@ class FrameScene:
         return np.asarray(img)
 
     def load(self, fid, with_seg=True):
-        depth = np.asarray(Image.open(self._path("depth", fid, "png"))).astype(np.float32) / DEPTH_SHIFT
+        depth = np.asarray(Image.open(self._path(self.depth, fid, "png"))).astype(np.float32) / DEPTH_SHIFT
         color = self._resize(Image.open(self.color_path(fid)).convert("RGB"), nearest=False)
         pose = read_matrix(self._path("pose", fid, "txt"))
         frame = Frame(fid, color, depth, pose)

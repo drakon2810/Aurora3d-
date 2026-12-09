@@ -4,6 +4,7 @@
     python run.py --tum fr1_room                    TUM RGB-D sequence (downloaded automatically)
     python run.py --replica room0                   Replica scene from NICE-SLAM (downloaded automatically)
     python run.py --iphone ~/Downloads/scan.zip     iPhone LiDAR recording from Stray Scanner (zip or folder)
+    python run.py --iphone scan.zip --refine-depth  same, depth sharpened with Prompt Depth Anything
     python run.py --scannet scans/scene0000_00      ScanNet scan (.sens + GT files)
     python run.py --scene data/my_scene             own scene in the frame layout (see README)
 
@@ -167,10 +168,33 @@ def segment(py, scene, args):
     return bool(todo)
 
 
+def refine_depth(py, scene, args):
+    """Sharper depth for iPhone scans, returns True if anything was computed."""
+    if not has_files(scene / "lidar"):
+        # converted before the LiDAR depth was kept, the frames come out the same
+        cmd = [py, SCRIPTS / "prepare_dataset.py", "iphone", Path(args.iphone).expanduser().resolve(), "--out", scene]
+        if args.max_frames:
+            cmd += ["--max-frames", args.max_frames]
+        run(cmd)
+    refined = scene / "depth_refined"
+    n = len(list((scene / "depth").glob("*.png")))
+    if (refined / "model.txt").exists() and len(list(refined.glob("*.png"))) == n and not args.depth_model:
+        return False
+    print("\nrefining the LiDAR depth with Prompt Depth Anything (first run downloads the model)")
+    ensure_requirements(py, "requirements-seg.txt")
+    cmd = [py, SCRIPTS / "refine_depth.py", "--scene", scene]
+    if args.depth_model:
+        cmd += ["--model", args.depth_model]
+    run(cmd)
+    return True
+
+
 def settings_changed(out, args):
     try:
         cfg = json.loads((out / "metrics.json").read_text())["config"]
         if args.voxel and abs(cfg["reconstruction"]["voxel_size"] - args.voxel) > 1e-9:
+            return True
+        if cfg["reconstruction"].get("depth", "depth") != ("depth_refined" if args.refine_depth else "depth"):
             return True
         return cfg.get("texture", {}).get("enabled", False) == args.no_texture
     except (OSError, ValueError, KeyError):
@@ -191,6 +215,8 @@ def reconstruct(py, scene, out, args, changed=False):
         cmd += ["--voxel", args.voxel]
     if args.no_texture:
         cmd.append("--no-texture")
+    if args.refine_depth:
+        cmd += ["--depth", "depth_refined"]
     run(cmd)
 
 
@@ -230,6 +256,9 @@ def main():
     src.add_argument("--iphone", help="iPhone LiDAR recording from the Stray Scanner app, its .zip or folder")
     src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
     ap.add_argument("--max-frames", type=int, help="convert at most this many frames")
+    ap.add_argument("--refine-depth", action="store_true",
+                    help="iPhone only: sharpen the LiDAR depth with Prompt Depth Anything before building the mesh")
+    ap.add_argument("--depth-model", help="for --refine-depth: small or large (default: large on a GPU or Apple MPS, small on CPU)")
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")
     ap.add_argument("--voxel", type=float, help="TSDF voxel size in m, e.g. 0.01 for a finer mesh (default 0.02)")
     ap.add_argument("--no-texture", action="store_true", help="skip the texture atlas, the viewer then shows vertex colours")
@@ -245,6 +274,8 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-viewer", action="store_true", help="only compute, do not start the viewer")
     args = ap.parse_args()
+    if args.refine_depth and not args.iphone:
+        ap.error("--refine-depth works only with --iphone, the network needs the LiDAR depth as a hint")
 
     py = ensure_venv()
     ensure_requirements(py, "requirements.txt")
@@ -253,11 +284,13 @@ def main():
         return
 
     scene = prepare_scene(py, args)
-    out = ROOT / "output" / (args.out or scene.name)
+    out = ROOT / "output" / (args.out or scene.name + ("_refined" if args.refine_depth else ""))
     if args.frame_step is None:
         n = len(list((scene / "depth").glob("*.png")))
         args.frame_step = max(1, round(n / 400))
     changed = segment(py, scene, args)
+    if args.refine_depth:
+        changed = refine_depth(py, scene, args) or changed
     reconstruct(py, scene, out, args, changed)
 
     if not args.no_viewer:

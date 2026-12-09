@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from aurora3d.depth_refine import refine_scene
 from aurora3d.io import iphone, replica, tum
 from aurora3d.io.download import extract_from_remote_zip
 from aurora3d.io.frames import FrameScene
@@ -136,6 +137,37 @@ def test_iphone_convert(tmp_path):
     assert frame.color[v, u].min() > 200
     # world up points up in the stored images
     assert (frame.pose[:3, :3].T @ [0, 1, 0])[1] < -0.9
+    lidar = np.asarray(Image.open(out / "lidar" / "1.png"))
+    assert lidar.shape == (32, 24) and lidar.max() == 3000
+
+
+class FakeRefiner:
+    model_name = "fake"
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, color, lidar):
+        self.calls += 1
+        assert color.shape == (64, 48, 3) and lidar.shape == (32, 24)
+        return np.full((32, 24), 1.5, np.float32)
+
+
+def test_refine_scene(tmp_path):
+    _stray_recording(tmp_path / "rec")
+    iphone.convert_stray(tmp_path / "rec", tmp_path / "out", step=1, width=64)
+    scene = FrameScene(tmp_path / "out")
+    refiner = FakeRefiner()
+    assert refine_scene(scene, refiner) == 3
+    assert refine_scene(scene, refiner) == 0
+    refiner.model_name = "other"
+    assert refine_scene(scene, refiner) == 3
+    assert refiner.calls == 6
+
+    refined = FrameScene(tmp_path / "out", depth="depth_refined")
+    assert refined.frame_ids == scene.frame_ids
+    assert (refined.width, refined.height) == (48, 64)
+    assert np.allclose(refined.load(2).depth, 1.5)
 
 
 def test_replica_members():
