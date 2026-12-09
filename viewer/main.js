@@ -174,29 +174,120 @@ function groupParts() {
   const vertexTris = new Uint32Array(index.length);
   for (let k = 0; k < index.length; k++) vertexTris[fill[index[k]]++] = k - k % 3;
 
-  // grow every object at once over the mesh, the nearest object wins
+  // grow every object at once over the mesh, the nearest object wins. First each object
+  // takes only what is labelled like itself (a sofa arm next to a basket), then anything
   owner = Int32Array.from(instance);
+  const classOf = new Map(meta.instances.map((inst) => [inst.id, inst.class_id]));
   const queue = new Uint32Array(n);
-  let head = 0, tail = 0;
-  for (let i = 0; i < n; i++) if (owner[i] >= 0) queue[tail++] = i;
-  while (head < tail) {
-    const a = queue[head++];
-    const id = owner[a];
-    const st = stats.get(id);
-    if (!st) continue;
-    for (let k = start[a]; k < start[a + 1]; k++) {
-      const t = vertexTris[k];
-      for (let j = 0; j < 3; j++) {
-        const b = index[t + j];
-        if (owner[b] >= 0 || blocked[semantic[b]]) continue;
-        if (fy[b] < st.floor + 0.03 || fy[b] > st.top + 0.05) continue;
-        if (isFloor[semantic[b]] && fy[b] < st.floorTop) continue;
-        const r = reach.get(cellOf(b));
-        if (!r || !r.includes(id)) continue;
-        owner[b] = id;
-        queue[tail++] = b;
+  for (const sameClass of [true, false]) {
+    let head = 0, tail = 0;
+    for (let i = 0; i < n; i++) if (owner[i] >= 0) queue[tail++] = i;
+    while (head < tail) {
+      const a = queue[head++];
+      const id = owner[a];
+      const st = stats.get(id);
+      if (!st) continue;
+      for (let k = start[a]; k < start[a + 1]; k++) {
+        const t = vertexTris[k];
+        for (let j = 0; j < 3; j++) {
+          const b = index[t + j];
+          if (owner[b] >= 0 || blocked[semantic[b]]) continue;
+          if (sameClass && semantic[b] !== classOf.get(id)) continue;
+          if (fy[b] < st.floor + 0.03 || fy[b] > st.top + 0.05) continue;
+          if (isFloor[semantic[b]] && fy[b] < st.floorTop) continue;
+          const r = reach.get(cellOf(b));
+          if (!r || !r.includes(id)) continue;
+          owner[b] = id;
+          queue[tail++] = b;
+        }
       }
     }
+  }
+
+  // loose things on an object that got no object of their own, like a vase on a table:
+  // a piece that touches only objects goes to the one it touches most, a piece that touches
+  // nothing (the mesh has a gap under a glass vase) to the object it stands on
+  const forEachEdge = (f) => {
+    for (let t = 0; t < index.length; t += 3) {
+      f(index[t], index[t + 1]); f(index[t + 1], index[t + 2]); f(index[t], index[t + 2]);
+    }
+  };
+  const free = new Uint8Array(n);
+  for (let i = 0; i < n; i++) free[i] = owner[i] < 0 && !blocked[semantic[i]] && !isFloor[semantic[i]] ? 1 : 0;
+  const root = new Int32Array(n);
+  for (let i = 0; i < n; i++) root[i] = i;
+  const find = (x) => { while (root[x] !== x) { root[x] = root[root[x]]; x = root[x]; } return x; };
+  forEachEdge((a, b) => { if (free[a] && free[b]) root[find(a)] = find(b); });
+  const pieces = new Map();
+  for (let i = 0; i < n; i++) {
+    if (!free[i]) continue;
+    const r = find(i);
+    if (!pieces.has(r)) pieces.set(r, { room: false, touch: new Map(), bottom: Infinity, cells: new Set() });
+    const p = pieces.get(r);
+    p.bottom = Math.min(p.bottom, fy[i]);
+    p.cells.add(cellOf(i));
+  }
+  forEachEdge((a, b) => {
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (!free[x] || free[y]) continue;
+      const p = pieces.get(find(x));
+      if (owner[y] < 0) p.room = true;
+      else p.touch.set(owner[y], (p.touch.get(owner[y]) || 0) + 1);
+    }
+  });
+  const under = new Set();
+  for (const p of pieces.values()) if (!p.room && !p.touch.size) for (const c of p.cells) under.add(c);
+  const below = new Map();
+  for (let i = 0; i < n; i++) {
+    if (owner[i] < 0 || !under.has(cellOf(i))) continue;
+    if (!below.has(cellOf(i))) below.set(cellOf(i), []);
+    below.get(cellOf(i)).push(i);
+  }
+  for (const p of pieces.values()) {
+    p.owner = -1;
+    if (p.room) continue;
+    if (!p.touch.size) {
+      for (const c of p.cells) {
+        for (const i of below.get(c) || []) {
+          if (fy[i] > p.bottom - 0.1 && fy[i] < p.bottom + 0.05) p.touch.set(owner[i], (p.touch.get(owner[i]) || 0) + 1);
+        }
+      }
+    }
+    let most = 0;
+    for (const [id, k] of p.touch) if (k > most) { most = k; p.owner = id; }
+  }
+  for (let i = 0; i < n; i++) if (free[i]) owner[i] = Math.max(owner[i], pieces.get(find(i)).owner);
+
+  // one piece of one class goes to one object, the one that holds most of it (a throw hanging
+  // from a sofa onto a basket). A piece nobody holds joins the object of its own class that it
+  // is part of (the end of a sofa arm hidden under the throw)
+  const held = new Uint8Array(n);
+  for (let i = 0; i < n; i++) held[i] = semantic[i] !== IGNORE && !isFloor[semantic[i]] && !blocked[semantic[i]] ? 1 : 0;
+  for (let i = 0; i < n; i++) root[i] = i;
+  forEachEdge((a, b) => { if (held[a] && held[b] && semantic[a] === semantic[b]) root[find(a)] = find(b); });
+  const votes = new Map(), sameVotes = new Map();
+  const vote = (m, r, id) => {
+    if (!m.has(r)) m.set(r, new Map());
+    m.get(r).set(id, (m.get(r).get(id) || 0) + 1);
+  };
+  for (let i = 0; i < n; i++) {
+    if (!held[i] || owner[i] < 0) continue;
+    vote(votes, find(i), owner[i]);
+    if (classOf.get(owner[i]) === semantic[i]) vote(sameVotes, find(i), owner[i]);
+  }
+  const pick = (m) => {
+    const out = new Map();
+    for (const [r, v] of m) {
+      let most = 0;
+      for (const [id, k] of v) if (k > most) { most = k; out.set(r, id); }
+    }
+    return out;
+  };
+  const winner = pick(votes), sameWinner = pick(sameVotes);
+  for (let i = 0; i < n; i++) {
+    if (!held[i] || instance[i] >= 0) continue;
+    if (owner[i] >= 0) owner[i] = winner.get(find(i));
+    else if (sameWinner.has(find(i))) owner[i] = sameWinner.get(find(i));
   }
 
   // an object that does not reach the floor and touches one below it lies on that one
@@ -208,6 +299,10 @@ function groupParts() {
     if (!cells.has(id)) cells.set(id, new Set());
     cells.get(id).add(cellOf(i));
   }
+  const nearCell = (set, c, r) => {
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) if (set.has(c + dx * 100000 + dz)) return true;
+    return false;
+  };
   const touch = new Map();
   for (let t = 0; t < index.length; t += 3) {
     const a = owner[index[t]], b = owner[index[t + 1]], c = owner[index[t + 2]];
@@ -219,28 +314,27 @@ function groupParts() {
     }
   }
   // only something that stands on the floor, or lies on such a thing, can carry others,
-  // so a curtain does not hang on a window
+  // so a curtain does not hang on a window. Whether it lies on something is decided by the
+  // part the network labelled, so a throw hanging down to the floor does not count
   const standing = new Set();
-  for (const id of ids.filter((i) => bottom.has(i)).sort((a, b) => bottom.get(a) - bottom.get(b))) {
-    if (bottom.get(id) < stats.get(id).floor + 0.1) {
-      standing.add(id);
-      continue;
-    }
+  for (const id of ids.filter((i) => bottom.has(i)).sort((a, b) => stats.get(a).bottom - stats.get(b).bottom)) {
+    const st = stats.get(id);
     let best = null, bestTouch = 0;
-    for (const other of standing) {
-      if (bottom.get(other) > bottom.get(id) - 0.05) continue;
-      const contact = touch.get(Math.min(id, other) * 100000 + Math.max(id, other)) || 0;
-      if (contact <= bestTouch) continue;
-      let inside = 0;
-      for (const c of cells.get(id)) if ((reach.get(c) || []).includes(other)) inside++;
-      if (inside < 0.5 * cells.get(id).size) continue;
-      best = other;
-      bestTouch = contact;
+    if (st.bottom >= st.floor + 0.1) {
+      for (const other of standing) {
+        if (bottom.get(other) > st.bottom - 0.05) continue;
+        const contact = touch.get(Math.min(id, other) * 100000 + Math.max(id, other)) || 0;
+        if (contact <= bestTouch) continue;
+        // at least half of it over the other one, hanging over by up to 10 cm (a pillow on a sofa arm)
+        let inside = 0;
+        for (const c of st.cells) if (nearCell(cells.get(other), c, 2)) inside++;
+        if (inside < 0.5 * st.cells.size) continue;
+        best = other;
+        bestTouch = contact;
+      }
     }
-    if (best !== null) {
-      parentOf.set(id, best);
-      standing.add(id);
-    }
+    if (best !== null) parentOf.set(id, best);
+    if (best !== null || bottom.get(id) < st.floor + 0.1) standing.add(id);
   }
 }
 

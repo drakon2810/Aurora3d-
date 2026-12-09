@@ -75,7 +75,7 @@ def floor_classes(classes):
 
 
 def object_parts(local, triangles, semantic, instance, obj_id, floor_h, floor_top, blocked, is_floor, cell=0.05):
-    """Vertices that move with an object, the same rule as in the viewer."""
+    """Vertices of an object near the floor, grouped as in the viewer (loose things on top left out)."""
     seed = instance == obj_id
     keys = np.floor(local[:, [0, 2]] / cell).astype(np.int64)
     keys = keys[:, 0] * 100000 + keys[:, 1]
