@@ -4,11 +4,13 @@ import threading
 import zipfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import av
 import numpy as np
 import pytest
 from PIL import Image
+from scipy.spatial.transform import Rotation
 
-from aurora3d.io import replica, tum
+from aurora3d.io import iphone, replica, tum
 from aurora3d.io.download import extract_from_remote_zip
 from aurora3d.io.frames import FrameScene
 
@@ -81,6 +83,59 @@ def test_replica_convert(tmp_path):
     f = scene.load(4)
     assert np.allclose(f.depth, 6553 / 6553.5, atol=1e-3)
     assert f.pose[0, 3] == 4
+
+
+def _stray_recording(folder, frames=3):
+    """Phone held upright: the world up points to the left of the landscape video.
+    A bright square in the video and a near square in the depth mark one point."""
+    for d in ("depth", "confidence"):
+        (folder / d).mkdir(parents=True)
+    R = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1]], float)
+    q = Rotation.from_matrix(R).as_quat()
+    K = np.array([[60, 0, 31.5], [0, 60, 23.5], [0, 0, 1]])
+    np.savetxt(folder / "camera_matrix.csv", K, delimiter=", ")
+    rows = ["timestamp, frame, x, y, z, qx, qy, qz, qw, fx, fy, cx, cy, distortion_center_x, distortion_center_y"]
+
+    image = np.zeros((48, 64, 3), np.uint8)
+    image[20:34, 31:45] = 255
+    depth = np.full((24, 32), 3000, np.uint16)
+    depth[10:17, 15:22] = 1000
+    with av.open(str(folder / "rgb.mp4"), "w") as video:
+        stream = video.add_stream("mpeg4", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(frames):
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                video.mux(packet)
+            Image.fromarray(depth).save(folder / "depth" / f"{i:06d}.png")
+            Image.fromarray(np.full((24, 32), 2, np.uint8)).save(folder / "confidence" / f"{i:06d}.png")
+            rows.append(f"{i / 30}, {i:06d}, 0, 0, 0, {q[0]}, {q[1]}, {q[2]}, {q[3]}, 60, 60, 31.5, 23.5, , ")
+        for packet in stream.encode():
+            video.mux(packet)
+    (folder / "odometry.csv").write_text("\n".join(rows) + "\n")
+    # (0.1, 0.05, 1) in the camera, at pixel (37.5, 26.5) of the video
+    return R @ np.array([0.1, 0.05, 1.0])
+
+
+def test_iphone_convert(tmp_path):
+    point = _stray_recording(tmp_path / "rec" / "scan")
+    with zipfile.ZipFile(tmp_path / "scan.zip", "w") as z:
+        for f in (tmp_path / "rec").rglob("*"):
+            z.write(f, f.relative_to(tmp_path / "rec"))
+    rec = iphone.extract_zip(tmp_path / "scan.zip", tmp_path / "extracted")
+    assert rec.name == "scan"
+
+    out = tmp_path / "out"
+    assert iphone.convert_stray(rec, out, step=1, width=64) == 3
+    scene = FrameScene(out)
+    assert (scene.width, scene.height) == (48, 64)
+    frame = scene.load(1)
+    p = frame.pose[:3, :3].T @ (point - frame.pose[:3, 3])
+    u, v = (scene.intrinsic @ p)[:2] / p[2]
+    u, v = int(round(u)), int(round(v))
+    assert frame.depth[v, u] == pytest.approx(1.0)
+    assert frame.color[v, u].min() > 200
+    # world up points up in the stored images
+    assert (frame.pose[:3, :3].T @ [0, 1, 0])[1] < -0.9
 
 
 def test_replica_members():

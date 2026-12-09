@@ -3,6 +3,7 @@
     python run.py                                   synthetic demo room
     python run.py --tum fr1_room                    TUM RGB-D sequence (downloaded automatically)
     python run.py --replica room0                   Replica scene from NICE-SLAM (downloaded automatically)
+    python run.py --iphone ~/Downloads/scan.zip     iPhone LiDAR recording from Stray Scanner (zip or folder)
     python run.py --scannet scans/scene0000_00      ScanNet scan (.sens + GT files)
     python run.py --scene data/my_scene             own scene in the frame layout (see README)
 
@@ -110,13 +111,15 @@ def prepare_scene(py, args):
                 cmd += ["--max-frames", args.max_frames]
             run(cmd)
         return scene
-    for dataset in ("tum", "replica"):
+    for dataset in ("tum", "replica", "iphone"):
         name = getattr(args, dataset)
         if not name:
             continue
-        if Path(name).is_dir():
-            name = str(Path(name).resolve())
-        scene = ROOT / "data" / f"{dataset}_{Path(name).name}"
+        path = Path(name).expanduser()
+        if path.exists():
+            name = str(path.resolve())
+        short = path.stem if path.suffix.lower() == ".zip" else path.name
+        scene = ROOT / "data" / f"{dataset}_{short}"
         if args.recompute:
             # frame numbering can change, so old segmentation must go too
             shutil.rmtree(scene, ignore_errors=True)
@@ -224,6 +227,7 @@ def main():
     src.add_argument("--scene", help="scene folder in the frame layout (color/ depth/ pose/ intrinsic/)")
     src.add_argument("--tum", help="TUM RGB-D sequence: fr1_room, fr1_desk, fr3_long_office_household, ... or a folder")
     src.add_argument("--replica", help="Replica scene: room0..room2, office0..office4, or a folder")
+    src.add_argument("--iphone", help="iPhone LiDAR recording from the Stray Scanner app, its .zip or folder")
     src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
     ap.add_argument("--max-frames", type=int, help="convert at most this many frames")
     ap.add_argument("--mesh", help="use an existing mesh instead of TSDF")

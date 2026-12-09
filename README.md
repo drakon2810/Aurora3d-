@@ -25,6 +25,7 @@ aurora3d/
   io/scannet.py     распаковка .sens, чтение GT разметки ScanNet
   io/tum.py         конвертер TUM RGB-D
   io/replica.py     конвертер Replica (NICE-SLAM)
+  io/iphone.py      конвертер записей iPhone из Stray Scanner
   io/download.py    загрузка архивов, чтение части zip по сети
   synthetic.py      синтетическая тестовая комната
   tsdf.py           TSDF-реконструкция меша
@@ -63,10 +64,11 @@ python3 run.py        # на Windows: python run.py
 | `python3 run.py` | синтетическая тестовая комната |
 | `python3 run.py --tum fr1_room` | реальная съёмка Kinect из TUM RGB-D, скачивается сама |
 | `python3 run.py --replica room0` | комната из Replica (версия NICE-SLAM), скачивается сама |
+| `python3 run.py --iphone ~/Downloads/scan.zip` | своя съёмка на iPhone с LiDAR (приложение Stray Scanner), zip или папка |
 | `python3 run.py --scannet scans/scene0000_00` | сцена ScanNet: распаковка `.sens`, сегментация, реконструкция |
 | `python3 run.py --scene data/my_scene` | своя сцена в формате кадров (см. «Формат сцены») |
 | `--weighting uniform` | простое большинство голосов вместо взвешенного |
-| `--recompute` | пересчитать всё заново (для TUM и Replica заново конвертирует кадры и сегментацию, загрузки берутся из кэша) |
+| `--recompute` | пересчитать всё заново (для TUM, Replica и iPhone заново конвертирует кадры и сегментацию, загрузки берутся из кэша) |
 | `--resegment` | заново прогнать Mask2Former (классы и маски объектов) |
 | `--frame-step 5` | брать каждый n-й кадр (по умолчанию так, чтобы вышло около 400 кадров) |
 | `--seg-model tiny` | маленькая модель Mask2Former (по умолчанию `large`, без видеокарты и без Apple MPS `tiny`) |
@@ -117,6 +119,23 @@ Mask2Former, при первом запуске модель скачивает�
 Загрузки лежат в `data/downloads/`, сконвертированные сцены в `data/tum_*` и `data/replica_*`.
 Своя папка тоже подойдёт: `--tum путь/к/rgbd_dataset_freiburg1_room`, `--replica путь/к/Replica/room0`.
 
+### Съёмка на iPhone
+
+Нужен iPhone с LiDAR (модели Pro начиная с 12 Pro) и бесплатное приложение Stray Scanner из App Store.
+Медленно обойти комнату, снимая стены, мебель и пол со всех сторон, потом выгрузить запись (zip)
+на компьютер и
+
+```bash
+python3 run.py --iphone ~/Downloads/scan.zip
+```
+
+В записи есть видео `rgb.mp4`, глубина с LiDAR 256×192 (`depth/`), её надёжность (`confidence/`),
+положение телефона на каждом кадре (`odometry.csv`) и параметры камеры. Конвертер берёт каждый 5-й
+кадр, выкидывает глубину с низкой надёжностью, растягивает глубину до размера кадра 960×720 и
+поворачивает кадры так, чтобы верх был сверху: приложение всегда пишет видео горизонтально,
+а Mask2Former обучен на обычных фото. Распакованная запись лежит в `data/downloads/iphone/`,
+сцена в `data/iphone_<имя zip>`.
+
 ### ScanNet
 
 1. Получить доступ к ScanNet (подписать условия использования, придёт скрипт `download-scannet.py`).
@@ -136,6 +155,7 @@ python scripts/make_synthetic_scene.py --out data/synthetic_room
 python scripts/prepare_scannet.py --scan scans/scene0000_00 --out data/scene0000_00
 python scripts/prepare_dataset.py tum fr1_room
 python scripts/prepare_dataset.py replica room0
+python scripts/prepare_dataset.py iphone ~/Downloads/scan.zip
 python scripts/run_segmentation.py --scene data/scene0000_00 --step 5
 python scripts/run_pipeline.py --scene data/scene0000_00 --weighting weighted
 python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/scene0000_00
@@ -207,8 +227,8 @@ RGB видно мелкие детали, а не размытые цвета в
   gt/gt_points.npz                точки с GT метками для оценки (необязательно)
 ```
 
-Этот же формат подойдёт для собственных съёмок (iPhone LiDAR или COLMAP), достаточно
-сложить кадры, глубину и позы в такие папки.
+Этот же формат подойдёт для собственных съёмок (например, COLMAP), достаточно
+сложить кадры, глубину и позы в такие папки. Записи iPhone из Stray Scanner конвертируются сами (`--iphone`).
 
 ## Тесты
 
@@ -218,6 +238,6 @@ python3 run.py --test
 
 ## Дальше
 
-- собственные фото с iPhone (LiDAR-приложение или COLMAP);
+- съёмка без LiDAR (обычные фото и COLMAP);
 - перемещение и вращение мебели в просмотрщике;
 - поиск объектов по текстовому запросу.

@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from aurora3d.io import replica, tum
+from aurora3d.io import iphone, replica, tum
 from aurora3d.io.download import download, extract_from_remote_zip, extract_tar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,22 +48,38 @@ def prepare_replica(name, out, step, max_frames):
     print(f"{n} frames -> {out}")
 
 
+def prepare_iphone(name, out, step, max_frames):
+    path = Path(name)
+    if path.suffix.lower() == ".zip":
+        target = DOWNLOADS / "iphone" / path.stem
+        if not list(target.rglob("odometry.csv")):
+            print("extracting")
+            iphone.extract_zip(path, target)
+        path = target
+    n = iphone.convert_stray(path, out, step=step, max_frames=max_frames)
+    print(f"{n} frames -> {out}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="download and convert public RGB-D datasets")
-    ap.add_argument("dataset", choices=["tum", "replica"])
+    ap.add_argument("dataset", choices=["tum", "replica", "iphone"])
     ap.add_argument("name", help="tum: fr1_room, fr3_long_office_household, ... or a folder; "
-                                 "replica: room0, office0, ... or a folder")
+                                 "replica: room0, office0, ... or a folder; "
+                                 "iphone: Stray Scanner recording, a folder or its .zip")
     ap.add_argument("--out")
-    ap.add_argument("--step", type=int, help="keep every n-th frame (default: tum 1, replica 5)")
+    ap.add_argument("--step", type=int, help="keep every n-th frame (default: tum 1, replica 5, iphone 5)")
     ap.add_argument("--max-frames", type=int)
     args = ap.parse_args()
 
-    short = Path(args.name).name
+    path = Path(args.name)
+    short = path.stem if path.suffix.lower() == ".zip" else path.name
     out = Path(args.out) if args.out else ROOT / "data" / f"{args.dataset}_{short}"
     if args.dataset == "tum":
         prepare_tum(args.name, out, args.step or 1, args.max_frames)
-    else:
+    elif args.dataset == "replica":
         prepare_replica(args.name, out, args.step or 5, args.max_frames)
+    else:
+        prepare_iphone(args.name, out, args.step or 5, args.max_frames)
 
 
 if __name__ == "__main__":
