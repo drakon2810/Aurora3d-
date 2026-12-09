@@ -109,8 +109,22 @@ class RangeHandler(SimpleHTTPRequestHandler):
         self.wfile.write(data[a:b + 1])
 
 
-@pytest.mark.parametrize("ranges", [True, False])
-def test_remote_zip(tmp_path, ranges):
+class BusyHandler(RangeHandler):
+    """Every other request gets 429 Too Many Requests, like the ETH server when it is busy."""
+    calls = 0
+
+    def do_GET(self):
+        BusyHandler.calls += 1
+        if BusyHandler.calls % 2:
+            self.send_response(429)
+            self.send_header("Retry-After", "0")
+            self.end_headers()
+            return
+        super().do_GET()
+
+
+@pytest.mark.parametrize("ranges,busy", [(True, False), (False, False), (True, True)])
+def test_remote_zip(tmp_path, ranges, busy):
     src = tmp_path / "src"
     _fake_replica(src / "Replica", n=10)
     _fake_replica(src / "other", n=2)
@@ -120,7 +134,7 @@ def test_remote_zip(tmp_path, ranges):
         for p in sorted((src / "Replica").rglob("*")):
             zf.write(p, p.relative_to(src).as_posix())
 
-    handler = RangeHandler if ranges else SimpleHTTPRequestHandler
+    handler = (BusyHandler if busy else RangeHandler) if ranges else SimpleHTTPRequestHandler
     handler = functools.partial(handler, directory=str(www))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.root = www

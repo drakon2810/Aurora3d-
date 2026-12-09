@@ -2,9 +2,14 @@ import io
 import shutil
 import sys
 import tarfile
+import time
 import zipfile
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+RETRY_CODES = {429, 500, 502, 503, 504}
 
 
 def _progress(done, total):
@@ -15,6 +20,29 @@ def _progress(done, total):
     sys.stdout.flush()
 
 
+def fetch(request, read=True, tries=8):
+    """urlopen that waits and tries again when the server is busy (429 Too Many Requests) or the connection drops."""
+    for attempt in range(tries):
+        try:
+            if not read:
+                return urlopen(request, timeout=60)
+            with urlopen(request, timeout=60) as r:
+                return r.status, r.headers, r.read()
+        except HTTPError as e:
+            if e.code not in RETRY_CODES or attempt == tries - 1:
+                raise
+            wait = e.headers.get("Retry-After", "")
+            wait = int(wait) if wait.isdigit() else 10 * 2 ** attempt
+            err = f"HTTP {e.code}"
+        except (URLError, IncompleteRead, ConnectionError, TimeoutError) as e:
+            if attempt == tries - 1:
+                raise
+            wait, err = 10 * 2 ** attempt, e
+        wait = min(wait, 300)
+        print(f"\n  server did not answer ({err}), trying again in {wait}s")
+        time.sleep(wait)
+
+
 def download(url, dest):
     dest = Path(dest)
     if dest.exists():
@@ -22,7 +50,7 @@ def download(url, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     print(f"downloading {url}")
-    with urlopen(url) as r, open(tmp, "wb") as f:
+    with fetch(url, read=False) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
         while chunk := r.read(1 << 20):
@@ -52,10 +80,10 @@ class HttpRangeFile(io.RawIOBase):
     def __init__(self, url):
         self.url = url
         self.pos = 0
-        with urlopen(Request(url, headers={"Range": "bytes=0-0"})) as r:
-            if r.status != 206:
-                raise RangeNotSupported(url)
-            self.size = int(r.headers["Content-Range"].split("/")[-1])
+        status, headers, _ = fetch(Request(url, headers={"Range": "bytes=0-0"}))
+        if status != 206:
+            raise RangeNotSupported(url)
+        self.size = int(headers["Content-Range"].split("/")[-1])
         self.fetched = 0
 
     def readable(self):
@@ -80,10 +108,9 @@ class HttpRangeFile(io.RawIOBase):
         if self.pos >= self.size:
             return 0
         end = min(self.pos + len(buf), self.size) - 1
-        with urlopen(Request(self.url, headers={"Range": f"bytes={self.pos}-{end}"})) as r:
-            if r.status != 206:
-                raise RangeNotSupported(self.url)
-            data = r.read()
+        status, _, data = fetch(Request(self.url, headers={"Range": f"bytes={self.pos}-{end}"}))
+        if status != 206:
+            raise RangeNotSupported(self.url)
         n = len(data)
         buf[:n] = data
         self.pos += n

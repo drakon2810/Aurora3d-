@@ -4,6 +4,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from aurora3d.labels import SCANNET20
+
 DEPTH_SHIFT = 1000.0
 
 
@@ -41,6 +43,14 @@ class FrameScene:
 
     def _path(self, kind, fid, ext):
         return self.root / kind / f"{fid}.{ext}"
+
+    @property
+    def classes(self):
+        """Class names of the label numbers in seg/ and inst/."""
+        p = self.root / "seg" / "classes.txt"
+        if p.exists():
+            return [line.strip() for line in p.read_text().splitlines() if line.strip()]
+        return list(SCANNET20)  # segmentation made by older versions
 
     def has_segmentation(self):
         seg_dir = self.root / "seg"

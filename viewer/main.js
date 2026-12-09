@@ -6,15 +6,15 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const params = new URLSearchParams(location.search);
 const dataUrl = (params.get('data') || '../output/synthetic_room').replace(/\/$/, '');
 
-const STUFF = new Set(['wall', 'floor']);
 const IGNORE = 255;
+const HIDDEN_CLASSES = ['wall', 'ceiling'];
 
 const container = document.getElementById('app');
 const statusEl = document.getElementById('status');
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(container.clientWidth, container.clientHeight);
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -24,7 +24,7 @@ const sun = new THREE.DirectionalLight(0xffffff, 1.2);
 sun.position.set(2, 3, 5);
 scene.add(sun);
 
-const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 200);
+const camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.01, 200);
 let controls = null;
 
 const state = {
@@ -79,12 +79,13 @@ function updateColors() {
 
 function buildIndices() {
   fullIndex = geometry.index.array;
-  const wall = meta.classes.findIndex((c) => c.name === 'wall');
+  const hidden = new Uint8Array(256);
+  meta.classes.forEach((c) => { if (HIDDEN_CLASSES.includes(c.name)) hidden[c.id] = 1; });
   const kept = [];
   keptTriangles = [];
   for (let t = 0; t < fullIndex.length; t += 3) {
     const a = fullIndex[t], b = fullIndex[t + 1], c = fullIndex[t + 2];
-    if (semantic[a] === wall && semantic[b] === wall && semantic[c] === wall) continue;
+    if (hidden[semantic[a]] && hidden[semantic[b]] && hidden[semantic[c]]) continue;
     kept.push(a, b, c);
     keptTriangles.push(t);
   }
@@ -141,11 +142,11 @@ function select(id, focus = false) {
     scene.add(bboxHelper);
     box.hidden = false;
     document.getElementById('selection-info').innerHTML = `
-      <table>
+      <table border="1">
         <tr><td>Class</td><td>${inst.class}</td></tr>
-        <tr><td>Instance</td><td>#${inst.id}</td></tr>
-        <tr><td>Vertices</td><td>${inst.n_vertices.toLocaleString()}</td></tr>
-        <tr><td>Size (m)</td><td>${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}</td></tr>
+        <tr><td>Number</td><td>${inst.id}</td></tr>
+        <tr><td>Vertices</td><td>${inst.n_vertices}</td></tr>
+        <tr><td>Size, m</td><td>${size.x.toFixed(2)} x ${size.y.toFixed(2)} x ${size.z.toFixed(2)}</td></tr>
       </table>`;
     if (focus) {
       const center = min.clone().add(max).multiplyScalar(0.5);
@@ -163,14 +164,15 @@ function buildPanels() {
   const counts = new Map();
   for (let i = 0; i < semantic.length; i++) counts.set(semantic[i], (counts.get(semantic[i]) || 0) + 1);
   const legend = document.getElementById('legend');
+  legend.innerHTML = '<tr><th></th><th>class</th><th>%</th></tr>';
   [...counts.entries()]
     .filter(([c, n]) => c !== IGNORE && n / semantic.length > 0.001)
     .sort((a, b) => b[1] - a[1])
     .forEach(([c, n]) => {
-      const li = document.createElement('li');
-      li.innerHTML = `<span class="swatch" style="background: rgb(${meta.classes[c].color.join(',')})"></span>
-        ${meta.classes[c].name}<span class="count">${(100 * n / semantic.length).toFixed(1)}%</span>`;
-      legend.appendChild(li);
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td><span class="color" style="background: rgb(${meta.classes[c].color.join(',')})"></span></td>
+        <td>${meta.classes[c].name}</td><td>${(100 * n / semantic.length).toFixed(1)}</td>`;
+      legend.appendChild(tr);
     });
 
   const list = document.getElementById('objects');
@@ -178,25 +180,24 @@ function buildPanels() {
   for (const inst of sorted) {
     const li = document.createElement('li');
     li.dataset.id = inst.id;
-    li.innerHTML = `<span class="swatch" style="background: #${instanceColor(inst.id).getHexString()}"></span>
-      ${inst.class} #${inst.id}<span class="count">${inst.n_vertices.toLocaleString()}</span>`;
+    li.textContent = `${inst.class} (${inst.n_vertices})`;
     li.addEventListener('click', () => select(state.selected === inst.id ? null : inst.id, true));
     list.appendChild(li);
   }
-  if (!sorted.length) list.innerHTML = '<li>no objects found</li>';
+  if (!sorted.length) list.outerHTML = '<p>no objects found</p>';
 
   const m = meta.metrics && meta.metrics.semantic;
   if (m) {
     document.getElementById('metrics-box').hidden = false;
-    let html = `<table>
+    let html = `<table border="1">
       <tr><td>mIoU</td><td>${m.mIoU.toFixed(3)}</td></tr>
       <tr><td>Accuracy</td><td>${m.accuracy.toFixed(3)}</td></tr>`;
     const im = meta.metrics.instance;
     if (im && im['precision@50'] !== undefined) {
-      html += `<tr><td>Instance P / R @50</td><td>${im['precision@50'].toFixed(2)} / ${im['recall@50'].toFixed(2)}</td></tr>`;
+      html += `<tr><td>Objects P / R @50</td><td>${im['precision@50'].toFixed(2)} / ${im['recall@50'].toFixed(2)}</td></tr>`;
     }
     for (const [name, iou] of Object.entries(m.iou)) {
-      html += `<tr><td>&nbsp;&nbsp;${name}</td><td>${iou.toFixed(3)}</td></tr>`;
+      html += `<tr><td>${name}</td><td>${iou.toFixed(3)}</td></tr>`;
     }
     document.getElementById('metrics').innerHTML = html + '</table>';
   }
@@ -206,8 +207,10 @@ function setupCamera() {
   // OrbitControls takes the up axis from the camera when it is created
   const up = new THREE.Vector3(...(meta.up || [0, 0, 1])).normalize();
   camera.up.copy(up);
-  controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
+  if (!controls) {
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+  }
 
   geometry.computeBoundingSphere();
   const { center, radius } = geometry.boundingSphere;
@@ -251,9 +254,12 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   }
 });
 
-document.querySelectorAll('input[name=mode]').forEach((el) => {
-  el.addEventListener('change', () => { state.mode = el.value; updateColors(); showMeshes(); });
+document.getElementById('mode').addEventListener('change', (e) => {
+  state.mode = e.target.value;
+  updateColors();
+  showMeshes();
 });
+document.getElementById('reset-camera').addEventListener('click', () => { if (mesh) setupCamera(); });
 document.getElementById('hide-walls').addEventListener('change', (e) => {
   state.hideWalls = e.target.checked;
   applyWallVisibility();
@@ -262,9 +268,9 @@ document.getElementById('clear-selection').addEventListener('click', () => selec
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') select(null); });
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = container.clientWidth / container.clientHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setSize(container.clientWidth, container.clientHeight);
 });
 
 async function fetchBuffer(name) {
@@ -307,13 +313,13 @@ async function load() {
 
   if (meta.texture) {
     state.mode = 'rgb';
-    document.querySelector('input[name=mode][value=rgb]').checked = true;
+    document.getElementById('mode').value = 'rgb';
   }
   buildIndices();
   buildPanels();
   updateColors();
   setupCamera();
-  statusEl.textContent = `${n.toLocaleString()} vertices · ${meta.instances.length} objects · click to select`;
+  statusEl.textContent = `${n} vertices, ${meta.instances.length} objects (click on an object to select it)`;
   if (meta.texture) {
     loadTexture().catch((err) => {
       console.error(err);

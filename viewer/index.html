@@ -15,41 +15,41 @@
   </script>
 </head>
 <body>
-  <div id="app"></div>
-  <aside id="panel">
-    <h1 id="title">Aurora3D</h1>
-    <div id="status">loading…</div>
+  <div id="topbar">
+    <b id="title">Aurora3D</b>
+    |
+    View:
+    <select id="mode">
+      <option value="rgb">RGB</option>
+      <option value="semantic" selected>Classes</option>
+      <option value="instance">Objects</option>
+    </select>
+    <label><input type="checkbox" id="hide-walls"> hide walls and ceiling</label>
+    <button id="reset-camera">Reset camera</button>
+    <span id="status">loading...</span>
+  </div>
 
-    <section>
-      <div class="modes">
-        <label><input type="radio" name="mode" value="rgb"> RGB</label>
-        <label><input type="radio" name="mode" value="semantic" checked> Semantic</label>
-        <label><input type="radio" name="mode" value="instance"> Instances</label>
-      </div>
-      <label><input type="checkbox" id="hide-walls"> Hide walls</label>
-    </section>
+  <div id="sidebar">
+    <h3>Objects</h3>
+    <ol id="objects"></ol>
 
-    <section id="selection" hidden>
-      <h2>Selected</h2>
-      <div id="selection-info"></div>
-      <button id="clear-selection">Clear</button>
-    </section>
+    <h3>Classes</h3>
+    <table id="legend" border="1"></table>
 
-    <section>
-      <h2>Objects</h2>
-      <ul id="objects"></ul>
-    </section>
-
-    <section>
-      <h2>Classes</h2>
-      <ul id="legend"></ul>
-    </section>
-
-    <section id="metrics-box" hidden>
-      <h2>Evaluation</h2>
+    <div id="metrics-box" hidden>
+      <h3>Evaluation</h3>
       <div id="metrics"></div>
-    </section>
-  </aside>
+    </div>
+  </div>
+
+  <div id="app"></div>
+
+  <div id="selection" hidden>
+    <b>Selected object</b>
+    <div id="selection-info"></div>
+    <button id="clear-selection">Close</button>
+  </div>
+
   <script type="module" src="main.js"></script>
 </body>
 </html>

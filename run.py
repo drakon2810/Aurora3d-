@@ -132,7 +132,7 @@ def prepare_scene(py, args):
             sys.exit(f"{scene} has no depth/ folder, see 'Scene format' in README.md")
         return scene
     scene = ROOT / "data" / "synthetic_room"
-    if args.recompute or not (scene / "gt" / "gt_points.npz").exists():
+    if args.recompute or not (scene / "gt" / "gt_points.npz").exists() or not (scene / "seg" / "classes.txt").exists():
         shutil.rmtree(scene, ignore_errors=True)
         run([py, SCRIPTS / "make_synthetic_scene.py", "--out", scene])
     return scene
@@ -141,18 +141,24 @@ def prepare_scene(py, args):
 def segment(py, scene, args):
     """Runs the missing 2D steps, returns True if anything was computed."""
     todo = []
-    if args.resegment or not has_files(scene / "seg", "*.png"):
-        todo.append(("2D segmentation", []))
-    inst = scene / "inst"
-    if args.resegment or not (has_files(inst, "*.png") or (inst / "skipped").exists()):
-        todo.append(("instance masks", ["--instances"]))
-    for what, extra in todo:
-        print(f"\nno {what} yet, running Mask2Former (first run downloads the model)")
+    seg, inst = scene / "seg", scene / "inst"
+    # older versions saved 20 ScanNet classes and no classes.txt, those are redone with all 150
+    old_seg = has_files(seg, "*.png") and not (seg / "classes.txt").exists()
+    if args.resegment or old_seg or not has_files(seg, "*.png"):
+        todo.append(("2D segmentation", [], old_seg))
+    old_inst = has_files(inst, "*.png") and not (inst / "classes.txt").exists()
+    if args.resegment or old_seg or old_inst or not (has_files(inst, "*.png") or (inst / "skipped").exists()):
+        todo.append(("instance masks", ["--instances"], old_seg or old_inst))
+    for what, extra, old in todo:
+        if old:
+            print(f"\n{what} have the old 20 classes, running Mask2Former again for all 150")
+        else:
+            print(f"\nno {what} yet, running Mask2Former (first run downloads the model)")
         ensure_requirements(py, "requirements-seg.txt")
         cmd = [py, SCRIPTS / "run_segmentation.py", "--scene", scene, "--step", args.frame_step] + extra
         if args.seg_model and not extra:
             cmd += ["--model", args.seg_model]
-        if args.resegment:
+        if args.resegment or old:
             cmd.append("--overwrite")
         run(cmd)
     return bool(todo)

@@ -200,7 +200,7 @@ def simulate_segmentation(label, inst, rng, blurry=False):
 
 
 def simulate_instances(label, inst, rng):
-    """Instance masks like a panoptic model gives them: class * 1000 + segment id, 0 = none.
+    """Instance masks like a panoptic model gives them: class * 256 + segment id, 0 = none.
     Segment ids are random per frame, some instances are missed and some
     instances of one class are merged into one segment."""
     out = np.zeros(label.shape, np.uint16)
@@ -216,7 +216,7 @@ def simulate_instances(label, inst, rng):
             k = first_of_class[c]
         first_of_class.setdefault(c, k)
         mask = ndimage.binary_erosion(mask, iterations=2)
-        out[mask] = c * 1000 + k
+        out[mask] = c * 256 + k
     return out
 
 
@@ -254,6 +254,8 @@ def make_scene(out_dir, n_frames=120, simulate_seg=True, seed=0):
     if simulate_seg:
         for d in ("seg", "seg_conf", "inst"):
             (out / d).mkdir(exist_ok=True)
+        for d in ("seg", "inst"):
+            (out / d / "classes.txt").write_text("\n".join(SCANNET20) + "\n")
 
     mesh, tri_cls, tri_inst, parts = build_room()
     part_of_tri = np.repeat(np.arange(len(parts)), 12)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageFilter
 
-from aurora3d.labels import IGNORE, NUM_CLASSES
+from aurora3d.labels import IGNORE
 
 
 @dataclass
@@ -68,9 +68,10 @@ def visible_vertices(vertices, frame, K, cfg):
 def project_labels(scene, vertices, normals, cfg, progress=None):
     """Accumulate per-vertex class votes from all segmented frames.
 
-    Returns (labels, votes, n_obs): labels is the argmax class per vertex
-    (IGNORE if the vertex never got a valid vote), votes the (N, C) weighted
-    vote matrix and n_obs how many frames saw each vertex.
+    Returns (labels, votes, classes, n_obs): labels is the argmax class per
+    vertex (IGNORE if the vertex never got a valid vote), votes the (N, C)
+    weighted votes for the C classes that appear in the frames (their numbers
+    in `classes`) and n_obs how many frames saw each vertex.
     """
     if not scene.has_segmentation():
         raise RuntimeError(f"{scene.root} has no seg/ folder, run segmentation first")
@@ -78,7 +79,10 @@ def project_labels(scene, vertices, normals, cfg, progress=None):
     vertices = np.asarray(vertices, dtype=np.float64)
     normals = np.asarray(normals, dtype=np.float64)
     n = len(vertices)
-    votes = np.zeros(n * NUM_CLASSES, dtype=np.float64)
+    # one column per class seen so far, with 150 classes a full matrix would not fit in memory
+    column = np.full(256, -1)
+    classes = []
+    votes = np.zeros((n, 16), dtype=np.float32)
     n_obs = np.zeros(n, dtype=np.int32)
 
     frames = list(scene.frame_ids[::cfg.frame_step])
@@ -109,9 +113,17 @@ def project_labels(scene, vertices, normals, cfg, progress=None):
         conf = frame.seg_conf[v, u] if frame.seg_conf is not None else None
 
         w = observation_weights(cfg, conf, cos_angle, z, sharp.get(frame.frame_id, 1.0))
-        votes += np.bincount(idx * NUM_CLASSES + lab, weights=w, minlength=n * NUM_CLASSES)
+        for c in np.unique(lab[column[lab] < 0]):
+            column[c] = len(classes)
+            classes.append(int(c))
+        while len(classes) > votes.shape[1]:
+            votes = np.hstack([votes, np.zeros((n, votes.shape[1]), np.float32)])
+        np.add.at(votes.reshape(-1), idx * votes.shape[1] + column[lab], w)
 
-    votes = votes.reshape(n, NUM_CLASSES)
-    labels = votes.argmax(axis=1).astype(np.uint8)
-    labels[votes.sum(axis=1) == 0] = IGNORE
-    return labels, votes, n_obs
+    order = np.argsort(classes)
+    classes = np.array(classes, dtype=np.uint8)[order]
+    votes = votes[:, :len(classes)][:, order]
+    labels = np.full(n, IGNORE, dtype=np.uint8)
+    seen = votes.sum(axis=1) > 0
+    labels[seen] = classes[votes[seen].argmax(axis=1)]
+    return labels, votes, classes, n_obs

@@ -11,7 +11,7 @@ from tqdm import tqdm
 from aurora3d import evaluation, tsdf
 from aurora3d.export import export_for_viewer
 from aurora3d.instances import cluster_instances, instance_summary
-from aurora3d.labels import SCANNET20
+from aurora3d.labels import scannet20_lut
 from aurora3d.io.frames import FrameScene
 from aurora3d.projection import VoteConfig, project_labels
 from aurora3d.texture import bake_texture, write_glb
@@ -48,7 +48,9 @@ def build_mesh(scene, cfg, out_dir):
 def estimate_up(scene, normals, semantic, min_floor=2000):
     """Floor normal if there is enough floor, otherwise the average camera up."""
     cam_up = scene.up_direction()
-    floor = normals[semantic == SCANNET20.index("floor")]
+    if "floor" not in scene.classes:
+        return cam_up
+    floor = normals[semantic == scene.classes.index("floor")]
     if len(floor) < min_floor:
         return cam_up
     floor = floor * np.sign(floor @ cam_up)[:, None]
@@ -64,8 +66,10 @@ def evaluate(scene, vertices, semantic, instance, cfg):
     if gt is None:
         return None
     gt_sem, gt_inst = evaluation.transfer_gt(vertices, *gt, max_dist=cfg["evaluation"]["max_dist"])
+    # GT has the 20 ScanNet classes, our classes are mapped onto them
+    pred = scannet20_lut(scene.classes)[semantic]
     return {
-        "semantic": evaluation.semantic_metrics(semantic, gt_sem),
+        "semantic": evaluation.semantic_metrics(pred, gt_sem),
         "instance": evaluation.instance_metrics(instance, gt_inst, gt_sem),
     }
 
@@ -87,12 +91,12 @@ def run(scene_dir, out_dir, cfg):
     triangles = np.asarray(mesh.triangles)
 
     vote_cfg = VoteConfig(**cfg["projection"])
-    semantic, votes, n_obs = project_labels(scene, vertices, normals, vote_cfg, progress=tqdm)
+    semantic, votes, vote_classes, n_obs = project_labels(scene, vertices, normals, vote_cfg, progress=tqdm)
     print(f"projection ({vote_cfg.weighting}): {np.mean(n_obs > 0):.1%} of vertices observed")
 
-    instance, n_mask_frames = cluster_instances(vertices, semantic, **cfg["instances"], scene=scene,
-                                                cfg=vote_cfg, progress=tqdm)
-    instances = instance_summary(vertices, semantic, instance)
+    instance, n_mask_frames = cluster_instances(vertices, semantic, **cfg["instances"], classes=scene.classes,
+                                                scene=scene, cfg=vote_cfg, progress=tqdm)
+    instances = instance_summary(vertices, semantic, instance, scene.classes)
     how = f"2D instance masks from {n_mask_frames} frames" if n_mask_frames else "geometry only"
     print(f"instances: {len(instances)} ({how})")
 
@@ -110,9 +114,10 @@ def run(scene_dir, out_dir, cfg):
         texture = "textured.glb"
         print(f"texture: {size}x{size} atlas in {time.time() - t1:.0f}s")
 
-    np.savez_compressed(out_dir / "labels.npz", semantic=semantic, instance=instance, votes=votes.astype(np.float32), n_obs=n_obs)
+    np.savez_compressed(out_dir / "labels.npz", semantic=semantic, instance=instance, votes=votes,
+                        vote_classes=vote_classes, n_obs=n_obs)
     export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics,
-                      scene.name, estimate_up(scene, normals, semantic), texture)
+                      scene.name, estimate_up(scene, normals, semantic), texture, scene.classes)
     (out_dir / "metrics.json").write_text(json.dumps({"config": cfg, "metrics": metrics}, indent=1))
     print(f"done in {time.time() - t0:.0f}s -> {out_dir}")
     return metrics

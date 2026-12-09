@@ -50,7 +50,7 @@ def _top_down_scene(root, n_frames=3, w=320, h=240, f=200.0):
     pose = np.eye(4)
     pose[:3, :3] = np.diag([1.0, -1.0, -1.0])  # looking straight down
     pose[:3, 3] = (1.0, 0.5, 2.0)
-    inst = np.where(np.arange(w) < w // 2, TABLE * 1000 + 1, TABLE * 1000 + 2)
+    inst = np.where(np.arange(w) < w // 2, TABLE * 256 + 1, TABLE * 256 + 2)
     for i in range(n_frames):
         Image.fromarray(np.zeros((h, w, 3), np.uint8)).save(root / "color" / f"{i}.jpg")
         Image.fromarray(np.full((h, w), 2000, np.uint16)).save(root / "depth" / f"{i}.png")

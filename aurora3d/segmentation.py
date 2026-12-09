@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from aurora3d.labels import IGNORE, NUM_CLASSES, SCANNET20, STUFF_CLASSES, ade20k_to_scannet20_lut
+from aurora3d.labels import ADE150, IGNORE, object_classes, short_name
 
 MODELS = {
     "tiny": "facebook/mask2former-swin-tiny-ade-semantic",
@@ -12,21 +12,13 @@ MODELS = {
 }
 
 
-def ade_probs_to_scannet(probs, lut):
-    """(K, H, W) ADE class probabilities -> ScanNet20 label map and confidence.
+def probs_to_label(probs):
+    """(K, H, W) class probabilities -> label map and confidence of the winning class."""
+    return probs.argmax(0).astype(np.uint8), probs.max(0)
 
-    Probabilities of all ADE classes that map to the same ScanNet class are
-    summed; classes outside ScanNet20 go into an extra "other" bucket, and
-    pixels where that bucket wins become IGNORE.
-    """
-    k, h, w = probs.shape
-    target = np.where(lut[:k] == IGNORE, NUM_CLASSES, lut[:k]).astype(np.int64)
-    merged = np.zeros((NUM_CLASSES + 1, h * w), dtype=np.float32)
-    np.add.at(merged, target, probs.reshape(k, -1))
-    label = merged.argmax(0)
-    conf = merged.max(0)
-    label = np.where(label == NUM_CLASSES, IGNORE, label).astype(np.uint8)
-    return label.reshape(h, w), conf.reshape(h, w)
+
+def write_classes(folder, classes):
+    (folder / "classes.txt").write_text("\n".join(classes) + "\n")
 
 
 def pick_device():
@@ -52,7 +44,11 @@ class Mask2FormerSegmenter:
         self.model_name = model_name
         self.processor = AutoImageProcessor.from_pretrained(model_name)
         self.model = Mask2FormerForUniversalSegmentation.from_pretrained(model_name).to(self.device).eval()
-        self.lut = ade20k_to_scannet20_lut(self.model.config.id2label)
+        id2label = self.model.config.id2label
+        if len(id2label) == len(ADE150):
+            self.classes = list(ADE150)
+        else:
+            self.classes = [short_name(id2label[i]) for i in range(len(id2label))]
 
     def _queries(self, image):
         inputs = self.processor(images=image, return_tensors="pt").to(self.device)
@@ -76,10 +72,12 @@ class Mask2FormerSegmenter:
         return probs.float().cpu().numpy()
 
     def __call__(self, image, size):
-        return ade_probs_to_scannet(self.class_probs(image, size), self.lut)
+        return probs_to_label(self.class_probs(image, size))
 
-    def instances(self, image, size, threshold=0.8, overlap=0.8):
-        """Object segments of one image (panoptic model): class * 1000 + segment number, 0 = none.
+    def instances(self, image, size, lut, threshold=0.8, overlap=0.8):
+        """Object segments of one image (panoptic model): class * 256 + segment number, 0 = none.
+        lut maps the model's classes to the scene's classes, IGNORE for the ones
+        that are not split into objects.
 
         Same rules as the panoptic post-processing of Mask2Former: confident
         queries compete for pixels, and a segment is kept if it holds on to
@@ -98,15 +96,15 @@ class Mask2FormerSegmenter:
         owner, full = owner.cpu().numpy(), full.cpu().numpy()
         k = 0
         for q, label in enumerate(labels):
-            c = int(self.lut[label])
-            if c == IGNORE or SCANNET20[c] in STUFF_CLASSES:
+            c = int(lut[label])
+            if c == IGNORE or k == 255:
                 continue
             mine = (owner == q) & full[q]
             area = mine.sum()
             if area == 0 or area < overlap * full[q].sum():
                 continue
             k += 1
-            out[mine] = c * 1000 + k
+            out[mine] = c * 256 + k
         return out
 
 
@@ -115,6 +113,9 @@ def segment_scene(scene, segmenter, step=1, overwrite=False, progress=None):
     conf_dir = scene.root / "seg_conf"
     seg_dir.mkdir(exist_ok=True)
     conf_dir.mkdir(exist_ok=True)
+    if overwrite:
+        for f in [*seg_dir.glob("*.png"), *conf_dir.glob("*.png")]:
+            f.unlink()
     ids = scene.frame_ids[::step]
     if progress:
         ids = progress(ids)
@@ -125,11 +126,23 @@ def segment_scene(scene, segmenter, step=1, overwrite=False, progress=None):
         label, conf = segmenter(image, (scene.height, scene.width))
         Image.fromarray(label).save(seg_dir / f"{fid}.png")
         Image.fromarray((conf * 255).clip(0, 255).astype(np.uint8)).save(conf_dir / f"{fid}.png")
+    # written last, so an interrupted run is redone from the start next time
+    write_classes(seg_dir, segmenter.classes)
 
 
 def instance_scene(scene, segmenter, step=1, overwrite=False, progress=None):
     inst_dir = scene.root / "inst"
     inst_dir.mkdir(exist_ok=True)
+    if overwrite:
+        for f in inst_dir.glob("*.png"):
+            f.unlink()
+    # masks use the class numbers of seg/, the panoptic model may list its classes differently
+    names = [short_name(n) for n in scene.classes]
+    objects = object_classes(scene.classes)
+    lut = np.full(len(segmenter.classes), IGNORE, np.uint8)
+    for i, name in enumerate(segmenter.classes):
+        if name in names and objects[names.index(name)]:
+            lut[i] = names.index(name)
     ids = scene.frame_ids[::step]
     if progress:
         ids = progress(ids)
@@ -137,4 +150,5 @@ def instance_scene(scene, segmenter, step=1, overwrite=False, progress=None):
         if not overwrite and (inst_dir / f"{fid}.png").exists():
             continue
         image = Image.open(scene.color_path(fid)).convert("RGB")
-        Image.fromarray(segmenter.instances(image, (scene.height, scene.width))).save(inst_dir / f"{fid}.png")
+        Image.fromarray(segmenter.instances(image, (scene.height, scene.width), lut)).save(inst_dir / f"{fid}.png")
+    write_classes(inst_dir, scene.classes)

@@ -3,18 +3,17 @@ import heapq
 import numpy as np
 from scipy import sparse
 
-from aurora3d.labels import IGNORE, SCANNET20, STUFF_CLASSES
+from aurora3d.labels import SCANNET20, object_classes
 from aurora3d.projection import visible_vertices
 
 R = 1 << 16  # cell key layout: class | x | y | z, 16 bits each
 
 
-def voxel_cells(vertices, labels, cell, min_cell_vertices=1):
+def voxel_cells(vertices, labels, cell, min_cell_vertices=1, classes=SCANNET20):
     """Put object (non wall/floor) vertices into voxel cells of one class each.
     Cells with fewer than `min_cell_vertices` vertices are dropped as noise.
     Returns the cell of every vertex (-1 for none) and the sorted cell keys."""
-    things = np.array([name not in STUFF_CLASSES for name in SCANNET20] + [False] * (256 - len(SCANNET20)))
-    idx = np.flatnonzero(things[labels])
+    idx = np.flatnonzero(object_classes(classes)[labels])
     cell_of = np.full(len(vertices), -1, dtype=np.int64)
     if len(idx) == 0:
         return cell_of, np.zeros(0, np.int64)
@@ -74,7 +73,7 @@ def mask_observations(scene, vertices, cell_of, keys, cfg, min_vertices=3, progr
         ok = c >= 0
         c = c[ok]
         seg = frame.inst[v[ok], u[ok]].astype(np.int64)
-        seg[seg // 1000 != cls[c]] = 0  # only segments of the cell's own class count
+        seg[seg >> 8 != cls[c]] = 0  # only segments of the cell's own class count
         total = np.bincount(c, minlength=n)
 
         key, cnt = np.unique(c * 65536 + seg, return_counts=True)
@@ -148,7 +147,7 @@ def contract(n, a, b, w):
 
 
 def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff_weight=2.0,
-                      min_cell_vertices=8, min_vertices=800, scene=None, cfg=None, progress=None):
+                      min_cell_vertices=8, min_vertices=800, classes=SCANNET20, scene=None, cfg=None, progress=None):
     """Split each object class into instances. Walls/floor stay -1.
 
     Vertices are grouped into voxel cells, neighbouring cells of one class
@@ -163,7 +162,7 @@ def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff
     """
     vertices = np.asarray(vertices, dtype=np.float64)
     instance = np.full(len(vertices), -1, dtype=np.int32)
-    cell_of, keys = voxel_cells(vertices, labels, cell, min_cell_vertices)
+    cell_of, keys = voxel_cells(vertices, labels, cell, min_cell_vertices, classes)
     if len(keys) == 0:
         return instance, 0
 
@@ -190,7 +189,7 @@ def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff
     return instance, n_frames
 
 
-def instance_summary(vertices, labels, instance):
+def instance_summary(vertices, labels, instance, classes=SCANNET20):
     out = []
     for i in np.unique(instance):
         if i < 0:
@@ -201,7 +200,7 @@ def instance_summary(vertices, labels, instance):
         out.append({
             "id": int(i),
             "class_id": c,
-            "class": SCANNET20[c],
+            "class": classes[c],
             "n_vertices": int(m.sum()),
             "centroid": pts.mean(0).round(4).tolist(),
             "bbox_min": pts.min(0).round(4).tolist(),
