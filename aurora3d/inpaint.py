@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 import open3d as o3d
 from PIL import Image, ImageDraw
-from scipy import ndimage
+from scipy import ndimage, sparse
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
 
 from aurora3d.io.download import download
@@ -73,6 +74,23 @@ def floor_classes(classes):
     return [i for i in range(len(classes)) if to20[i] != IGNORE and SCANNET20[to20[i]] == "floor"]
 
 
+def object_parts(local, triangles, semantic, instance, obj_id, floor_h, floor_top, blocked, is_floor, cell=0.05):
+    """Vertices that move with an object, the same rule as in the viewer."""
+    seed = instance == obj_id
+    keys = np.floor(local[:, [0, 2]] / cell).astype(np.int64)
+    keys = keys[:, 0] * 100000 + keys[:, 1]
+    near = (np.unique(keys[seed])[:, None] + (np.arange(-1, 2)[:, None] * 100000 + np.arange(-1, 2)).ravel()).ravel()
+    top = local[seed, 1].max()
+    nodes = seed | ((instance < 0) & ~blocked[semantic] & (local[:, 1] > floor_h + 0.03) &
+                    ~(is_floor & (local[:, 1] < floor_top)) & (local[:, 1] < top + 0.05) & np.isin(keys, near))
+    edges = np.vstack([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [0, 2]]])
+    edges = edges[nodes[edges[:, 0]] & nodes[edges[:, 1]]]
+    n = len(local)
+    graph = sparse.coo_matrix((np.ones(len(edges), np.int8), (edges[:, 0], edges[:, 1])), shape=(n, n))
+    _, comp = connected_components(graph, directed=False)
+    return nodes & np.isin(comp, np.unique(comp[seed]))
+
+
 def _raster(points, origin, px, dilate=0.0):
     """Pixels hit by points (x, z on the floor), grown by `dilate` metres."""
     ij = np.floor((points - origin) / px).astype(np.int64)
@@ -106,6 +124,9 @@ def floor_patches(vertices, triangles, colors, semantic, instance, instances, cl
     is_floor = np.isin(semantic, floor_classes(classes))
     if is_floor.sum() < 100:
         return []
+    blocked = np.zeros(256, bool)
+    for i, name in enumerate(classes):
+        blocked[i] = bool({"wall", "ceiling"} & {n.strip() for n in name.split(";")})
     ftri = np.flatnonzero(is_floor[triangles].sum(1) >= 2)
     rays = o3d.t.geometry.RaycastingScene()
     rays.add_triangles(o3d.core.Tensor(vertices.astype(np.float32)),
@@ -122,8 +143,11 @@ def floor_patches(vertices, triangles, colors, semantic, instance, instances, cl
         lo, hi = p[:, [0, 2]].min(0), p[:, [0, 2]].max(0)
         near = (floor_xz > lo - margin).all(1) & (floor_xz < hi + margin).all(1)
         h = np.median(floor_y[near]) if near.sum() > 50 else np.median(floor_y)
+        h_top = max(h + 0.03, np.percentile(floor_y[near], 90) + 0.01) if near.sum() > 50 else h + 0.03
+        p = local[object_parts(local, triangles, semantic, instance, inst["id"], h, h_top, blocked, is_floor)]
+        lo, hi = p[:, [0, 2]].min(0), p[:, [0, 2]].max(0)
         if p[:, 1].min() - h > on_floor:
-            continue  # hangs on a wall or stands on something else
+            continue  # hangs on a wall or lies on something else
 
         side = (hi - lo).max() + 2 * margin
         px = side / SIZE

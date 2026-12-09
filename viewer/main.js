@@ -50,6 +50,9 @@ const objects = new Map();
 const objectTriangles = new Map();
 const patches = new Map();
 let gizmoClicked = false;
+// which object every vertex moves with, and which object each object lies on
+let owner = null;
+const parentOf = new Map();
 
 function instanceColor(id) {
   const c = new THREE.Color();
@@ -75,13 +78,13 @@ function updateColors() {
       r = rgbColors[3 * i]; g = rgbColors[3 * i + 1]; b = rgbColors[3 * i + 2];
     } else if (state.mode === 'semantic') {
       [r, g, b] = classColor(semantic[i]);
-    } else if (instance[i] >= 0) {
-      tmp.copy(instanceColor(instance[i]));
+    } else if (owner[i] >= 0) {
+      tmp.copy(instanceColor(owner[i]));
       r = tmp.r; g = tmp.g; b = tmp.b;
     } else {
       r = g = b = 0.55;
     }
-    if (sel !== null && instance[i] !== sel) {
+    if (sel !== null && owner[i] !== sel) {
       r *= 0.3; g *= 0.3; b *= 0.3;
     }
     out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
@@ -89,9 +92,161 @@ function updateColors() {
   attr.needsUpdate = true;
 }
 
+const FLOOR_NAMES = ['floor', 'flooring', 'rug', 'carpet', 'carpeting'];
+
+function hasName(c, names) {
+  return c.name.split(';').some((n) => names.includes(n.trim()));
+}
+
+// The network labels parts of one thing differently: the bottom of a sofa as floor, a
+// cushion as nothing at all. So an object takes every unlabelled vertex that is connected
+// to it and stands above its place on the floor, whatever its class, except walls and the
+// floor itself. Objects that lie on another one (pillows on a bed) move with it.
+function groupParts() {
+  const pos = geometry.getAttribute('position');
+  const n = pos.count;
+  const up = new THREE.Vector3(...(meta.up || [0, 0, 1])).normalize();
+  const toLocal = new THREE.Quaternion().setFromUnitVectors(up, new THREE.Vector3(0, 1, 0));
+  const fx = new Float32Array(n), fy = new Float32Array(n), fz = new Float32Array(n);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    v.fromBufferAttribute(pos, i).applyQuaternion(toLocal);
+    fx[i] = v.x; fy[i] = v.y; fz[i] = v.z;
+  }
+  const isFloor = new Uint8Array(256), blocked = new Uint8Array(256);
+  meta.classes.forEach((c) => {
+    if (hasName(c, FLOOR_NAMES)) isFloor[c.id] = 1;
+    if (hasName(c, HIDDEN_CLASSES)) blocked[c.id] = 1;
+  });
+
+  const cell = 0.05;
+  let minX = Infinity, minZ = Infinity;
+  for (let i = 0; i < n; i++) { minX = Math.min(minX, fx[i]); minZ = Math.min(minZ, fz[i]); }
+  const cellOf = (i) => Math.floor((fx[i] - minX) / cell) * 100000 + Math.floor((fz[i] - minZ) / cell);
+
+  const ids = meta.instances.map((inst) => inst.id);
+  const stats = new Map(ids.map((id) => [id, { lo: [Infinity, Infinity], hi: [-Infinity, -Infinity], bottom: Infinity, top: -Infinity, cells: new Set() }]));
+  for (let i = 0; i < n; i++) {
+    const st = stats.get(instance[i]);
+    if (!st) continue;
+    st.lo[0] = Math.min(st.lo[0], fx[i]); st.lo[1] = Math.min(st.lo[1], fz[i]);
+    st.hi[0] = Math.max(st.hi[0], fx[i]); st.hi[1] = Math.max(st.hi[1], fz[i]);
+    st.bottom = Math.min(st.bottom, fy[i]);
+    st.top = Math.max(st.top, fy[i]);
+    st.cells.add(cellOf(i));
+  }
+
+  // floor height under each object, from the floor around it
+  const floorY = [];
+  for (let i = 0; i < n; i++) if (isFloor[semantic[i]]) floorY.push(i);
+  const median = (a) => { a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  const allFloor = floorY.length ? median(floorY.map((i) => fy[i])) : null;
+  for (const st of stats.values()) {
+    const near = [];
+    for (const i of floorY) {
+      if (fx[i] > st.lo[0] - 0.4 && fx[i] < st.hi[0] + 0.4 && fz[i] > st.lo[1] - 0.4 && fz[i] < st.hi[1] + 0.4) near.push(fy[i]);
+    }
+    st.floor = near.length > 50 ? median(near) : (allFloor ?? st.bottom);
+    // what the network calls floor stays floor within the floor's own bumps (a few cm on iPhone scans)
+    st.floorTop = st.floor + Math.max(0.03, near.length > 50 ? near[Math.floor(near.length * 0.9)] - st.floor + 0.01 : 0);
+  }
+
+  // the place of an object on the floor, one cell wider
+  const reach = new Map();
+  for (const [id, st] of stats) {
+    for (const c of st.cells) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const k = c + dx * 100000 + dz;
+          if (!reach.has(k)) reach.set(k, []);
+          if (!reach.get(k).includes(id)) reach.get(k).push(id);
+        }
+      }
+    }
+  }
+
+  // vertex -> triangles
+  const index = geometry.index.array;
+  const start = new Uint32Array(n + 1);
+  for (let k = 0; k < index.length; k++) start[index[k] + 1]++;
+  for (let i = 0; i < n; i++) start[i + 1] += start[i];
+  const fill = start.slice(0, n);
+  const vertexTris = new Uint32Array(index.length);
+  for (let k = 0; k < index.length; k++) vertexTris[fill[index[k]]++] = k - k % 3;
+
+  // grow every object at once over the mesh, the nearest object wins
+  owner = Int32Array.from(instance);
+  const queue = new Uint32Array(n);
+  let head = 0, tail = 0;
+  for (let i = 0; i < n; i++) if (owner[i] >= 0) queue[tail++] = i;
+  while (head < tail) {
+    const a = queue[head++];
+    const id = owner[a];
+    const st = stats.get(id);
+    if (!st) continue;
+    for (let k = start[a]; k < start[a + 1]; k++) {
+      const t = vertexTris[k];
+      for (let j = 0; j < 3; j++) {
+        const b = index[t + j];
+        if (owner[b] >= 0 || blocked[semantic[b]]) continue;
+        if (fy[b] < st.floor + 0.03 || fy[b] > st.top + 0.05) continue;
+        if (isFloor[semantic[b]] && fy[b] < st.floorTop) continue;
+        const r = reach.get(cellOf(b));
+        if (!r || !r.includes(id)) continue;
+        owner[b] = id;
+        queue[tail++] = b;
+      }
+    }
+  }
+
+  // an object that does not reach the floor and touches one below it lies on that one
+  const bottom = new Map(), cells = new Map();
+  for (let i = 0; i < n; i++) {
+    const id = owner[i];
+    if (id < 0) continue;
+    bottom.set(id, Math.min(bottom.get(id) ?? Infinity, fy[i]));
+    if (!cells.has(id)) cells.set(id, new Set());
+    cells.get(id).add(cellOf(i));
+  }
+  const touch = new Map();
+  for (let t = 0; t < index.length; t += 3) {
+    const a = owner[index[t]], b = owner[index[t + 1]], c = owner[index[t + 2]];
+    for (const [p, q] of [[a, b], [b, c], [a, c]]) {
+      if (p >= 0 && q >= 0 && p !== q) {
+        const key = Math.min(p, q) * 100000 + Math.max(p, q);
+        touch.set(key, (touch.get(key) || 0) + 1);
+      }
+    }
+  }
+  // only something that stands on the floor, or lies on such a thing, can carry others,
+  // so a curtain does not hang on a window
+  const standing = new Set();
+  for (const id of ids.filter((i) => bottom.has(i)).sort((a, b) => bottom.get(a) - bottom.get(b))) {
+    if (bottom.get(id) < stats.get(id).floor + 0.1) {
+      standing.add(id);
+      continue;
+    }
+    let best = null, bestTouch = 0;
+    for (const other of standing) {
+      if (bottom.get(other) > bottom.get(id) - 0.05) continue;
+      const contact = touch.get(Math.min(id, other) * 100000 + Math.max(id, other)) || 0;
+      if (contact <= bestTouch) continue;
+      let inside = 0;
+      for (const c of cells.get(id)) if ((reach.get(c) || []).includes(other)) inside++;
+      if (inside < 0.5 * cells.get(id).size) continue;
+      best = other;
+      bestTouch = contact;
+    }
+    if (best !== null) {
+      parentOf.set(id, best);
+      standing.add(id);
+    }
+  }
+}
+
 // a triangle belongs to an object when at least two of its corners do
 function triangleOwner(a, b, c) {
-  const ia = instance[a], ib = instance[b], ic = instance[c];
+  const ia = owner[a], ib = owner[b], ic = owner[c];
   if (ia >= 0 && (ia === ib || ia === ic)) return ia;
   if (ib >= 0 && ib === ic) return ib;
   return -1;
@@ -193,8 +348,19 @@ function addTexturedObjects() {
 }
 
 function putBack(obj) {
-  obj.holder.position.copy(obj.pivot);
-  obj.holder.rotation.set(0, 0, 0);
+  obj.holder.position.copy(obj.restPosition);
+  obj.holder.quaternion.copy(obj.restQuaternion);
+}
+
+function attachChildren() {
+  floorFrame.updateMatrixWorld(true);
+  for (const [child, parent] of parentOf) {
+    if (objects.has(child) && objects.has(parent)) objects.get(parent).holder.attach(objects.get(child).holder);
+  }
+  for (const obj of objects.values()) {
+    obj.restPosition = obj.holder.position.clone();
+    obj.restQuaternion = obj.holder.quaternion.clone();
+  }
 }
 
 function setMoveMode(mode) {
@@ -442,7 +608,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     return;
   }
   const { a, b, c } = hit.face;
-  const ids = [instance[a], instance[b], instance[c]].filter((v) => v >= 0);
+  const ids = [owner[a], owner[b], owner[c]].filter((v) => v >= 0);
   if (ids.length) {
     select(ids[0]);
   } else {
@@ -523,9 +689,11 @@ async function load() {
     state.mode = 'rgb';
     document.getElementById('mode').value = 'rgb';
   }
+  groupParts();
   buildIndices();
   applyWallVisibility();
   buildObjects();
+  attachChildren();
   buildPanels();
   updateColors();
   setupCamera();
