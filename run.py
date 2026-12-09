@@ -178,7 +178,10 @@ def refine_depth(py, scene, args):
         run(cmd)
     refined = scene / "depth_refined"
     n = len(list((scene / "depth").glob("*.png")))
-    if (refined / "model.txt").exists() and len(list(refined.glob("*.png"))) == n and not args.depth_model:
+    stamp = refined / "model.txt"
+    wanted = {"small": "vits", "large": "vitl"}.get(args.depth_model, args.depth_model)
+    same_model = not wanted or (stamp.exists() and wanted in stamp.read_text())
+    if stamp.exists() and len(list(refined.glob("*.png"))) == n and same_model:
         return False
     print("\nrefining the LiDAR depth with Prompt Depth Anything (first run downloads the model)")
     ensure_requirements(py, "requirements-seg.txt")

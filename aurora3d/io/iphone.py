@@ -11,6 +11,7 @@ from pathlib import Path
 import av
 import numpy as np
 from PIL import Image
+from scipy import ndimage
 from scipy.spatial.transform import Rotation
 
 
@@ -83,6 +84,27 @@ def scale_intrinsics(K, s):
     return K
 
 
+def drop_edges(depth, jump=0.05):
+    """Removes depth pixels next to a jump of more than `jump` times the depth. The phone
+    smooths its depth over object edges, so these pixels float in the air between the
+    object and the wall behind it and turn into ragged fringes on the mesh."""
+    d = depth.astype(np.float32)
+    valid = d > 0
+    hi = ndimage.maximum_filter(np.where(valid, d, 0), size=3)
+    lo = ndimage.minimum_filter(np.where(valid, d, np.inf), size=3)
+    out = depth.copy()
+    out[valid & (hi - lo > jump * d)] = 0
+    return out
+
+
+def upsample_depth(depth, width, height):
+    """Bilinear where all neighbours have depth, empty elsewhere (no blending across holes)."""
+    d = Image.fromarray(depth.astype(np.float32)).resize((width, height), Image.BILINEAR)
+    v = Image.fromarray((depth > 0).astype(np.float32)).resize((width, height), Image.BILINEAR)
+    d, v = np.asarray(d), np.asarray(v)
+    return np.where(v > 0.999, np.round(d), 0).astype(np.uint16)
+
+
 def video_size(path):
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
@@ -90,23 +112,30 @@ def video_size(path):
 
 
 def video_frames(path, wanted, width, height):
+    """Yields (frame number, image). The number comes from the timestamp: the first
+    frame can sit before 0 s and decoders drop it (MP4 edit list), so counting the
+    decoded frames would put every colour image one frame off its pose."""
+    with av.open(str(path)) as container:
+        pts = np.sort([p.pts for p in container.demux(container.streams.video[0]) if p.pts is not None])
     wanted = set(int(i) for i in wanted)
     last = max(wanted)
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
-        for i, frame in enumerate(container.decode(stream)):
+        for frame in container.decode(stream):
+            i = int(np.searchsorted(pts, frame.pts))
             if i in wanted:
                 yield i, frame.reformat(width=width, height=height, format="rgb24").to_ndarray()
             if i >= last:
                 break
 
 
-def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_confidence=1):
-    """width: colour and depth are stored at this width (before turning upright).
-    The 256x192 LiDAR depth is scaled up with nearest neighbour so the labels and
-    the texture keep the detail of the colour image. The original LiDAR depth goes
-    to lidar/ as well, it is the prompt for refine_depth."""
+def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, color_width=None,
+                  min_confidence=1, edge_jump=0.05):
+    """width: depth is stored at this width (before turning upright), the 256x192 LiDAR
+    depth is scaled up so the labels keep the detail of the colour image. Colour keeps
+    the full video size (or color_width), the texture is taken from it. The original
+    LiDAR depth goes to lidar/ as well, it is the prompt for refine_depth."""
     rec, out = find_recording(rec_dir), Path(out_dir)
     frames, poses, intrinsics = read_odometry(rec / "odometry.csv")
     keep = np.arange(0, len(frames), step)
@@ -118,6 +147,8 @@ def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_conf
 
     video_w, video_h = video_size(rec / "rgb.mp4")
     height = round(width * video_h / video_w)
+    color_width = color_width or video_w
+    color_height = round(color_width * video_h / video_w)
     # the focal length moves a little with autofocus, one camera for all frames is enough here
     if intrinsics[0] is not None:
         fx, fy, cx, cy = np.median([intrinsics[i] for i in keep], axis=0)
@@ -137,15 +168,16 @@ def convert_stray(rec_dir, out_dir, step=5, max_frames=None, width=960, min_conf
     np.savetxt(out / "intrinsic" / "intrinsic_color.txt", K4, fmt="%f")
 
     n = 0
-    by_frame = {frames[i]: i for i in keep}
-    for fid, rgb in video_frames(rec / "rgb.mp4", by_frame, width, height):
-        i = by_frame[fid]
+    for i, rgb in video_frames(rec / "rgb.mp4", keep, color_width, color_height):
+        fid = frames[i]
         lidar = np.asarray(Image.open(rec / "depth" / f"{fid:06d}.png"))
         depth = lidar.copy()
         conf_path = rec / "confidence" / f"{fid:06d}.png"
         if conf_path.exists():
             depth[np.asarray(Image.open(conf_path)) < min_confidence] = 0
-        depth = np.asarray(Image.fromarray(depth).resize((width, height), Image.NEAREST))
+        if edge_jump:
+            depth = drop_edges(depth, edge_jump)
+        depth = upsample_depth(depth, width, height)
         rgb, depth, lidar = (np.rot90(a, -turns) for a in (rgb, depth, lidar))
 
         Image.fromarray(np.ascontiguousarray(rgb)).save(out / "color" / f"{fid}.jpg", quality=95)

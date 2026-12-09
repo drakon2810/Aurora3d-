@@ -11,13 +11,17 @@ from scipy.sparse.csgraph import connected_components
 from aurora3d.projection import frame_sharpness, visible_vertices
 
 
-def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, progress=None):
+def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, colors=None, progress=None):
     """Pick the frame each triangle takes its colour from.
 
     Frames are scored per 30 cm block of the surface (viewing angle, distance,
     sharpness), so neighbouring triangles mostly come from the same frame and
     there are fewer visible seams. A triangle that is not fully visible in its
     block's frame falls back to the best frame of its best-seen vertex.
+
+    With vertex colours (the TSDF averages all frames) every frame also gets a
+    colour gain that brings it to the same brightness, phones change the exposure
+    all the time and the blocks would show as patches.
     """
     fids = scene.frame_ids[::cfg.frame_step]
     q = np.floor(vertices / block).astype(np.int64)
@@ -28,6 +32,7 @@ def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, progress=
     best = np.zeros(len(vertices), np.float32)
     best_frame = np.full(len(vertices), -1)
     sharp = np.ones(len(fids), np.float32)
+    gain = np.ones((len(fids), 3), np.float32)
 
     def frames():
         for k, fid in enumerate(fids):
@@ -39,7 +44,9 @@ def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, progress=
     if progress:
         it = progress(it, total=len(fids))
     for k, frame in it:
-        idx, _, _, z = visible_vertices(vertices, frame, scene.intrinsic, cfg)
+        idx, u, v, z = visible_vertices(vertices, frame, scene.intrinsic, cfg)
+        if colors is not None:
+            gain[k] = exposure_gain(frame.color[v, u], colors[idx])
         ray = frame.pose[:3, 3] - vertices[idx]
         ray /= np.linalg.norm(ray, axis=1, keepdims=True)
         s = np.abs(np.sum(normals[idx] * ray, axis=1)) ** 2 / (1 + (z / 1.5) ** 2)
@@ -62,7 +69,17 @@ def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, progress=
     corner = triangles[np.arange(len(triangles)), best[triangles].argmax(1)]
     fallback = best_frame[corner]
     tri_frame = np.where(ok | (fallback < 0), tri_frame, fallback)
-    return tri_frame, fids
+    return tri_frame, fids, gain
+
+
+def exposure_gain(seen, reference, min_pixels=500):
+    """Per channel factor that takes the frame's colours to the reference colours,
+    from pixels that are neither too dark nor blown out."""
+    seen, reference = seen.astype(np.float32), reference.astype(np.float32)
+    ok = (seen.min(1) > 10) & (seen.max(1) < 245)
+    if ok.sum() < min_pixels:
+        return np.ones(3, np.float32)
+    return np.clip(reference[ok].mean(0) / seen[ok].mean(0), 0.5, 2.0)
 
 
 def _unit(x):
@@ -198,8 +215,41 @@ def _bilinear(img, x, y):
     return top * (1 - fy) + bottom * fy
 
 
+def _project(frame, K, points):
+    world_to_cam = np.linalg.inv(frame.pose)
+    pc = points @ world_to_cam[:3, :3].T + world_to_cam[:3, 3]
+    z = pc[:, 2]
+    zs = np.maximum(z, 1e-6)
+    return K[0, 0] * pc[:, 0] / zs + K[0, 2], K[1, 1] * pc[:, 1] / zs + K[1, 2], z
+
+
+def _seen(frame, u, v, z, cfg):
+    """Points that are inside the frame and not hidden behind something closer."""
+    h, w = frame.depth.shape
+    ui, vi = np.rint(u).astype(np.int64), np.rint(v).astype(np.int64)
+    ok = (z > cfg.min_depth) & (z < cfg.max_depth) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
+    d = np.zeros(len(z), np.float32)
+    d[ok] = frame.depth[vi[ok], ui[ok]]
+    return ok & (d > 0) & (np.abs(z - d) < cfg.depth_tol + cfg.depth_tol_rel * z)
+
+
+def _full_color(scene, fid):
+    """The colour image at its stored size (it can be larger than the depth) and the scale."""
+    img = np.asarray(Image.open(scene.color_path(fid)).convert("RGB"))
+    return img, img.shape[1] / scene.width
+
+
+def _sample(img, scale, u, v):
+    return _bilinear(img, (u + 0.5) * scale - 0.5, (v + 0.5) * scale - 0.5)
+
+
 def bake_texture(scene, mesh, cfg, size=4096, progress=None):
     """UV-unwrap the mesh and fill the atlas from the frames.
+
+    Every texel first tries the frame chosen for its triangle. Texels that this
+    frame does not see (outside the image or behind something) take the best frame
+    that does see them, and texels no frame sees keep the TSDF vertex colour,
+    otherwise they would get the colour of whatever stands in front of them.
     Returns (texture HxWx3 uint8, per-corner uv (T, 3, 2), triangles)."""
     vertices = np.asarray(mesh.vertices)
     triangles = np.asarray(mesh.triangles).astype(np.int64)
@@ -208,15 +258,23 @@ def bake_texture(scene, mesh, cfg, size=4096, progress=None):
     tm = o3d.t.geometry.TriangleMesh.from_legacy(mesh)
     tm.triangle.texture_uvs = o3d.core.Tensor(uv)
 
-    tri_frame, fids = choose_frames(scene, vertices, normals, triangles, cfg, progress=progress)
+    colors = np.asarray(mesh.vertex_colors) * 255 if mesh.has_vertex_colors() else None
+    tri_frame, fids, gain = choose_frames(scene, vertices, normals, triangles, cfg, colors=colors, progress=progress)
     tm.vertex["xyz"] = tm.vertex.positions.clone()
+    tm.vertex["nrm"] = o3d.core.Tensor(normals.astype(np.float32))
+    attrs = {"xyz", "nrm"}
+    if colors is not None:
+        tm.vertex["col"] = o3d.core.Tensor(colors.astype(np.float32))
+        attrs.add("col")
     tm.triangle["frame"] = o3d.core.Tensor(tri_frame.astype(np.float32)[:, None])
-    xyz = tm.bake_vertex_attr_textures(size, {"xyz"}, margin=2.0, fill=0.0, update_material=False)["xyz"]
+    baked = tm.bake_vertex_attr_textures(size, attrs, margin=2.0, fill=0.0, update_material=False)
     frame_map = tm.bake_triangle_attr_textures(size, {"frame"}, margin=2.0, fill=-1.0, update_material=False)["frame"]
-    xyz = xyz.numpy().reshape(-1, 3).astype(np.float64)
+    xyz = baked["xyz"].numpy().reshape(-1, 3).astype(np.float64)
+    nrm = baked["nrm"].numpy().reshape(-1, 3)
     frame_map = np.rint(frame_map.numpy().ravel()).astype(np.int64)
 
-    tex = np.zeros((size * size, 3), np.uint8)
+    tex = np.zeros((size * size, 3), np.float32)
+    done = np.zeros(size * size, bool)
     order = np.argsort(frame_map, kind="stable")
     starts = np.searchsorted(frame_map[order], np.arange(len(fids) + 1))
     K = scene.intrinsic
@@ -225,12 +283,36 @@ def bake_texture(scene, mesh, cfg, size=4096, progress=None):
         if len(texels) == 0:
             continue
         frame = scene.load(fid, with_seg=False)
-        world_to_cam = np.linalg.inv(frame.pose)
-        pc = xyz[texels] @ world_to_cam[:3, :3].T + world_to_cam[:3, 3]
-        z = np.maximum(pc[:, 2], 1e-6)
-        u = K[0, 0] * pc[:, 0] / z + K[0, 2]
-        v = K[1, 1] * pc[:, 1] / z + K[1, 2]
-        tex[texels] = _bilinear(frame.color, u, v).clip(0, 255).astype(np.uint8)
+        u, v, z = _project(frame, K, xyz[texels])
+        ok = _seen(frame, u, v, z, cfg)
+        img, scale = _full_color(scene, fid)
+        tex[texels[ok]] = _sample(img, scale, u[ok], v[ok]) * gain[k]
+        done[texels[ok]] = True
+
+    rest = np.flatnonzero((frame_map >= 0) & ~done)
+    best = np.zeros(len(rest), np.float32)
+    frames = enumerate(fids)
+    if progress:
+        frames = progress(list(frames))
+    for k, fid in frames:
+        if len(rest) == 0:
+            break
+        frame = scene.load(fid, with_seg=False)
+        u, v, z = _project(frame, K, xyz[rest])
+        idx = np.flatnonzero(_seen(frame, u, v, z, cfg))
+        ray = _unit(frame.pose[:3, 3] - xyz[rest[idx]])
+        s = np.abs(np.sum(nrm[rest[idx]] * ray, axis=1)) ** 2 / (1 + (z[idx] / 1.5) ** 2)
+        better = s > best[idx]
+        idx, s = idx[better], s[better]
+        best[idx] = s
+        img, scale = _full_color(scene, fid)
+        tex[rest[idx]] = _sample(img, scale, u[idx], v[idx]) * gain[k]
+    done[rest[best > 0]] = True
+    if colors is not None:
+        unseen = (frame_map >= 0) & ~done
+        tex[unseen] = baked["col"].numpy().reshape(-1, 3)[unseen]
+
+    tex = tex.clip(0, 255).astype(np.uint8)
     # empty space between charts takes the nearest colour, otherwise mipmaps darken the seams
     empty = (frame_map < 0).reshape(size, size)
     iy, ix = ndimage.distance_transform_edt(empty, return_distances=False, return_indices=True)

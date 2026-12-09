@@ -2,7 +2,8 @@
 
 The network looks at the colour image and takes the coarse 256x192 LiDAR depth as a
 prompt, so the result keeps the metric scale of the LiDAR but has the edges of the
-image. It only works where the LiDAR saw something, holes in the scan stay holes.
+image. It returns depth for every pixel, also where the LiDAR saw nothing, so
+those parts are guesses.
 https://github.com/DepthAnything/PromptDA, weights under Apache-2.0.
 """
 
