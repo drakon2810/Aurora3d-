@@ -2,20 +2,15 @@ import numpy as np
 
 IGNORE = 255
 
-SCANNET20 = [
+ROOM20 = [
     "wall", "floor", "cabinet", "bed", "chair",
     "sofa", "table", "door", "window", "bookshelf",
     "picture", "counter", "desk", "curtain", "refrigerator",
     "shower curtain", "toilet", "sink", "bathtub", "otherfurniture",
 ]
-NUM_CLASSES = len(SCANNET20)
-
-# NYU40 ids in *_vh_clean_2.labels.ply, same order as SCANNET20
-SCANNET20_NYU40_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 24, 28, 33, 34, 36, 39]
-
 STUFF_CLASSES = {"wall", "floor"}
 
-SCANNET20_COLORS = np.array([
+ROOM20_COLORS = np.array([
     (174, 199, 232), (152, 223, 138), (31, 119, 180), (255, 187, 120), (188, 189, 34),
     (140, 86, 75), (255, 152, 150), (214, 39, 40), (197, 176, 213), (148, 103, 189),
     (196, 156, 148), (23, 190, 207), (247, 182, 210), (219, 219, 141), (255, 127, 14),
@@ -23,7 +18,6 @@ SCANNET20_COLORS = np.array([
 ], dtype=np.uint8)
 IGNORE_COLOR = np.array([110, 110, 110], dtype=np.uint8)
 
-# ADE20K classes in the order of the Mask2Former ADE models (first name of each synonym list)
 ADE150 = [
     "wall", "building", "sky", "floor", "tree", "ceiling", "road", "bed", "window", "grass",
     "cabinet", "sidewalk", "person", "earth", "door", "table", "mountain", "plant", "curtain",
@@ -44,7 +38,6 @@ ADE150 = [
     "bulletin board", "shower", "radiator", "glass", "clock", "flag",
 ]
 
-# the usual ADE20K palette
 ADE150_COLORS = np.array([
     (120, 120, 120), (180, 120, 120), (6, 230, 230), (80, 50, 50), (4, 200, 3), (120, 120, 80),
     (140, 140, 140), (204, 5, 255), (230, 230, 230), (4, 250, 7), (224, 5, 255), (235, 255, 7),
@@ -73,7 +66,6 @@ ADE150_COLORS = np.array([
     (184, 255, 0), (0, 133, 255), (255, 214, 0), (25, 194, 194), (102, 255, 0), (92, 0, 255),
 ], dtype=np.uint8)
 
-# separate objects in the ADE20K panoptic split, the rest is surfaces like wall, sky or rug
 ADE150_THINGS = {
     "bed", "window", "cabinet", "person", "door", "table", "curtain", "chair", "car", "painting",
     "sofa", "shelf", "mirror", "armchair", "seat", "fence", "desk", "wardrobe", "lamp", "tub",
@@ -89,7 +81,7 @@ ADE150_THINGS = {
     "radiator", "glass", "clock", "flag",
 }
 
-ADE20K_TO_SCANNET20 = {
+ADE_TO_ROOM20 = {
     "wall": "wall",
     "floor": "floor",
     "rug": "floor",
@@ -135,45 +127,36 @@ ADE20K_TO_SCANNET20 = {
 }
 
 
-def nyu40_to_scannet20_lut():
-    lut = np.full(256, IGNORE, dtype=np.uint8)
-    for idx, nyu in enumerate(SCANNET20_NYU40_IDS):
-        lut[nyu] = idx
-    return lut
-
-
 def short_name(name):
     return str(name).split(",")[0].strip()
 
 
-def scannet20_lut(classes):
-    """Class index -> ScanNet20 index (IGNORE if there is no such class), for evaluation."""
+def room20_lut(classes):
     lut = np.full(256, IGNORE, dtype=np.uint8)
     for i, name in enumerate(classes):
         name = short_name(name)
-        if name in SCANNET20:
-            lut[i] = SCANNET20.index(name)
-        elif name in ADE20K_TO_SCANNET20:
-            lut[i] = SCANNET20.index(ADE20K_TO_SCANNET20[name])
+        if name in ROOM20:
+            lut[i] = ROOM20.index(name)
+        elif name in ADE_TO_ROOM20:
+            lut[i] = ROOM20.index(ADE_TO_ROOM20[name])
     return lut
 
 
 def object_classes(classes):
-    """Which classes are split into separate objects: not wall, floor and similar surfaces."""
-    to20 = scannet20_lut(classes)
+    to20 = room20_lut(classes)
     out = np.zeros(256, dtype=bool)
     for i, name in enumerate(classes):
         c = to20[i]
         if c != IGNORE:
-            out[i] = SCANNET20[c] not in STUFF_CLASSES
+            out[i] = ROOM20[c] not in STUFF_CLASSES
         else:
             out[i] = short_name(name) in ADE150_THINGS
     return out
 
 
 def class_colors(classes):
-    if list(classes) == SCANNET20:
-        return SCANNET20_COLORS.copy()
+    if list(classes) == ROOM20:
+        return ROOM20_COLORS.copy()
     out = np.full((len(classes), 3), 160, dtype=np.uint8)
     for i, name in enumerate(classes):
         if short_name(name) in ADE150:
@@ -184,6 +167,6 @@ def class_colors(classes):
 def colorize(labels):
     out = np.empty(labels.shape + (3,), dtype=np.uint8)
     valid = labels != IGNORE
-    out[valid] = SCANNET20_COLORS[labels[valid]]
+    out[valid] = ROOM20_COLORS[labels[valid]]
     out[~valid] = IGNORE_COLOR
     return out

@@ -36,21 +36,16 @@ const state = {
 };
 
 let mesh, geometry, meta, semantic, instance, rgbColors, allIndex, fullIndex, noWallIndex;
-// triangles left in the room after the objects are cut out, with and without walls
 let roomTriangles, noWallTriangles;
-// textured copy of the mesh (same triangles in the same order), shown in RGB mode
 let textured = null, texFullIndex = null, texNoWallIndex = null;
 const instanceById = new Map();
 let bboxHelper = null;
 
-// every object is its own mesh, so it can be moved. Its holder sits in floorFrame,
-// whose y axis is the room's up, so moving in x/z keeps it on the floor
 const floorFrame = new THREE.Group();
 const objects = new Map();
 const objectTriangles = new Map();
 const patches = new Map();
 let gizmoClicked = false;
-// which object every vertex moves with, and which object each object lies on
 let owner = null;
 const parentOf = new Map();
 
@@ -98,10 +93,6 @@ function hasName(c, names) {
   return c.name.split(';').some((n) => names.includes(n.trim()));
 }
 
-// The network labels parts of one thing differently: the bottom of a sofa as floor, a
-// cushion as nothing at all. So an object takes every unlabelled vertex that is connected
-// to it and stands above its place on the floor, whatever its class, except walls and the
-// floor itself. Objects that lie on another one (pillows on a bed) move with it.
 function groupParts() {
   const pos = geometry.getAttribute('position');
   const n = pos.count;
@@ -136,7 +127,6 @@ function groupParts() {
     st.cells.add(cellOf(i));
   }
 
-  // floor height under each object, from the floor around it
   const floorY = [];
   for (let i = 0; i < n; i++) if (isFloor[semantic[i]]) floorY.push(i);
   const median = (a) => { a.sort((x, y) => x - y); return a[a.length >> 1]; };
@@ -147,11 +137,9 @@ function groupParts() {
       if (fx[i] > st.lo[0] - 0.4 && fx[i] < st.hi[0] + 0.4 && fz[i] > st.lo[1] - 0.4 && fz[i] < st.hi[1] + 0.4) near.push(fy[i]);
     }
     st.floor = near.length > 50 ? median(near) : (allFloor ?? st.bottom);
-    // what the network calls floor stays floor within the floor's own bumps (a few cm on iPhone scans)
     st.floorTop = st.floor + Math.max(0.03, near.length > 50 ? near[Math.floor(near.length * 0.9)] - st.floor + 0.01 : 0);
   }
 
-  // the place of an object on the floor, one cell wider
   const reach = new Map();
   for (const [id, st] of stats) {
     for (const c of st.cells) {
@@ -165,7 +153,6 @@ function groupParts() {
     }
   }
 
-  // vertex -> triangles
   const index = geometry.index.array;
   const start = new Uint32Array(n + 1);
   for (let k = 0; k < index.length; k++) start[index[k] + 1]++;
@@ -174,8 +161,6 @@ function groupParts() {
   const vertexTris = new Uint32Array(index.length);
   for (let k = 0; k < index.length; k++) vertexTris[fill[index[k]]++] = k - k % 3;
 
-  // grow every object at once over the mesh, the nearest object wins. First each object
-  // takes only what is labelled like itself (a sofa arm next to a basket), then anything
   owner = Int32Array.from(instance);
   const classOf = new Map(meta.instances.map((inst) => [inst.id, inst.class_id]));
   const queue = new Uint32Array(n);
@@ -204,9 +189,6 @@ function groupParts() {
     }
   }
 
-  // loose things on an object that got no object of their own, like a vase on a table:
-  // a piece that touches only objects goes to the one it touches most, a piece that touches
-  // nothing (the mesh has a gap under a glass vase) to the object it stands on
   const forEachEdge = (f) => {
     for (let t = 0; t < index.length; t += 3) {
       f(index[t], index[t + 1]); f(index[t + 1], index[t + 2]); f(index[t], index[t + 2]);
@@ -258,9 +240,6 @@ function groupParts() {
   }
   for (let i = 0; i < n; i++) if (free[i]) owner[i] = Math.max(owner[i], pieces.get(find(i)).owner);
 
-  // one piece of one class goes to one object, the one that holds most of it (a throw hanging
-  // from a sofa onto a basket). A piece nobody holds joins the object of its own class that it
-  // is part of (the end of a sofa arm hidden under the throw)
   const held = new Uint8Array(n);
   for (let i = 0; i < n; i++) held[i] = semantic[i] !== IGNORE && !isFloor[semantic[i]] && !blocked[semantic[i]] ? 1 : 0;
   for (let i = 0; i < n; i++) root[i] = i;
@@ -290,7 +269,6 @@ function groupParts() {
     else if (sameWinner.has(find(i))) owner[i] = sameWinner.get(find(i));
   }
 
-  // an object that does not reach the floor and touches one below it lies on that one
   const bottom = new Map(), cells = new Map();
   for (let i = 0; i < n; i++) {
     const id = owner[i];
@@ -313,9 +291,6 @@ function groupParts() {
       }
     }
   }
-  // only something that stands on the floor, or lies on such a thing, can carry others,
-  // so a curtain does not hang on a window. Whether it lies on something is decided by the
-  // part the network labelled, so a throw hanging down to the floor does not count
   const standing = new Set();
   for (const id of ids.filter((i) => bottom.has(i)).sort((a, b) => stats.get(a).bottom - stats.get(b).bottom)) {
     const st = stats.get(id);
@@ -325,7 +300,6 @@ function groupParts() {
         if (bottom.get(other) > st.bottom - 0.05) continue;
         const contact = touch.get(Math.min(id, other) * 100000 + Math.max(id, other)) || 0;
         if (contact <= bestTouch) continue;
-        // at least half of it over the other one, hanging over by up to 10 cm (a pillow on a sofa arm)
         let inside = 0;
         for (const c of st.cells) if (nearCell(cells.get(other), c, 2)) inside++;
         if (inside < 0.5 * st.cells.size) continue;
@@ -338,7 +312,6 @@ function groupParts() {
   }
 }
 
-// a triangle belongs to an object when at least two of its corners do
 function triangleOwner(a, b, c) {
   const ia = owner[a], ib = owner[b], ic = owner[c];
   if (ia >= 0 && (ia === ib || ia === ic)) return ia;
@@ -394,14 +367,12 @@ function buildObjects() {
         max.max(v);
       }
     }
-    // the object turns around its bottom centre
     const pivot = new THREE.Vector3((min.x + max.x) / 2, min.y, (min.z + max.z) / 2);
     const size = max.clone().sub(min);
     const holder = new THREE.Group();
     holder.position.copy(pivot);
     floorFrame.add(holder);
 
-    // undoes floorFrame and holder, so the mesh keeps the room coordinates until moved
     const inner = new THREE.Group();
     inner.matrixAutoUpdate = false;
     inner.matrix.makeRotationFromQuaternion(toLocal)
@@ -494,7 +465,6 @@ async function loadPatches() {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
     geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.computeVertexNormals();
-    // photo of the floor in RGB mode, plain floor colour in the other modes
     const photo = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
     const plain = new THREE.MeshLambertMaterial({ map: whiteCopy(tex.image), alphaTest: 0.5, side: THREE.DoubleSide });
     const quad = new THREE.Mesh(geo, photo);
@@ -526,7 +496,6 @@ function applyWallVisibility() {
 }
 
 function showMeshes() {
-  // the vertex-coloured mesh stays in the scene for picking even when hidden
   const useTexture = state.mode === 'rgb' && textured !== null;
   mesh.visible = !useTexture;
   if (textured) textured.visible = useTexture;
@@ -571,7 +540,6 @@ function select(id, focus = false) {
     const obj = objects.get(id);
     let size, center;
     if (obj) {
-      // the size is measured along the floor and up, so it stays the same when the object turns
       size = obj.size.clone();
       center = obj.holder.localToWorld(new THREE.Vector3(0, size.y / 2, 0));
       obj.box.visible = true;
@@ -630,25 +598,9 @@ function buildPanels() {
   }
   if (!sorted.length) list.outerHTML = '<p>no objects found</p>';
 
-  const m = meta.metrics && meta.metrics.semantic;
-  if (m) {
-    document.getElementById('metrics-box').hidden = false;
-    let html = `<table border="1">
-      <tr><td>mIoU</td><td>${m.mIoU.toFixed(3)}</td></tr>
-      <tr><td>Accuracy</td><td>${m.accuracy.toFixed(3)}</td></tr>`;
-    const im = meta.metrics.instance;
-    if (im && im['precision@50'] !== undefined) {
-      html += `<tr><td>Objects P / R @50</td><td>${im['precision@50'].toFixed(2)} / ${im['recall@50'].toFixed(2)}</td></tr>`;
-    }
-    for (const [name, iou] of Object.entries(m.iou)) {
-      html += `<tr><td>${name}</td><td>${iou.toFixed(3)}</td></tr>`;
-    }
-    document.getElementById('metrics').innerHTML = html + '</table>';
-  }
 }
 
 function setupCamera() {
-  // OrbitControls takes the up axis from the camera when it is created
   const up = new THREE.Vector3(...(meta.up || [0, 0, 1])).normalize();
   camera.up.copy(up);
   if (!controls) {

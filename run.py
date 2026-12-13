@@ -1,17 +1,3 @@
-"""Main entry point: sets up .venv, runs the needed steps and opens the viewer.
-
-    python run.py                                   synthetic demo room
-    python run.py --tum fr1_room                    TUM RGB-D sequence (downloaded automatically)
-    python run.py --replica room0                   Replica scene from NICE-SLAM (downloaded automatically)
-    python run.py --iphone ~/Downloads/scan.zip     iPhone LiDAR recording from Stray Scanner (zip or folder)
-    python run.py --iphone scan.zip --refine-depth  same, depth sharpened with Prompt Depth Anything
-    python run.py --scannet scans/scene0000_00      ScanNet scan (.sens + GT files)
-    python run.py --scene data/my_scene             own scene in the frame layout (see README)
-
-Steps whose results already exist are skipped, --recompute forces them.
-Only the standard library is used here, everything else goes into .venv.
-"""
-
 import argparse
 import functools
 import hashlib
@@ -103,15 +89,6 @@ def has_files(folder, pattern="*"):
 
 
 def prepare_scene(py, args):
-    if args.scannet:
-        scan = Path(args.scannet).resolve()
-        scene = ROOT / "data" / scan.name
-        if args.recompute or not has_files(scene / "depth"):
-            cmd = [py, SCRIPTS / "prepare_scannet.py", "--scan", scan, "--out", scene]
-            if args.max_frames:
-                cmd += ["--max-frames", args.max_frames]
-            run(cmd)
-        return scene
     for dataset in ("tum", "replica", "iphone"):
         name = getattr(args, dataset)
         if not name:
@@ -122,7 +99,6 @@ def prepare_scene(py, args):
         short = path.stem if path.suffix.lower() == ".zip" else path.name
         scene = ROOT / "data" / f"{dataset}_{short}"
         if args.recompute:
-            # frame numbering can change, so old segmentation must go too
             shutil.rmtree(scene, ignore_errors=True)
         if not has_files(scene / "depth"):
             cmd = [py, SCRIPTS / "prepare_dataset.py", dataset, name, "--out", scene]
@@ -136,17 +112,15 @@ def prepare_scene(py, args):
             sys.exit(f"{scene} has no depth/ folder, see 'Scene format' in README.md")
         return scene
     scene = ROOT / "data" / "synthetic_room"
-    if args.recompute or not (scene / "gt" / "gt_points.npz").exists() or not (scene / "seg" / "classes.txt").exists():
+    if args.recompute or not (scene / "seg" / "classes.txt").exists():
         shutil.rmtree(scene, ignore_errors=True)
         run([py, SCRIPTS / "make_synthetic_scene.py", "--out", scene])
     return scene
 
 
 def segment(py, scene, args):
-    """Runs the missing 2D steps, returns True if anything was computed."""
     todo = []
     seg, inst = scene / "seg", scene / "inst"
-    # older versions saved 20 ScanNet classes and no classes.txt, those are redone with all 150
     old_seg = has_files(seg, "*.png") and not (seg / "classes.txt").exists()
     if args.resegment or old_seg or not has_files(seg, "*.png"):
         todo.append(("2D segmentation", [], old_seg))
@@ -169,9 +143,7 @@ def segment(py, scene, args):
 
 
 def refine_depth(py, scene, args):
-    """Sharper depth for iPhone scans, returns True if anything was computed."""
     if not has_files(scene / "lidar"):
-        # converted before the LiDAR depth was kept, the frames come out the same
         cmd = [py, SCRIPTS / "prepare_dataset.py", "iphone", Path(args.iphone).expanduser().resolve(), "--out", scene]
         if args.max_frames:
             cmd += ["--max-frames", args.max_frames]
@@ -193,7 +165,6 @@ def refine_depth(py, scene, args):
 
 
 def inpaint(py, out):
-    """LaMa paints the floor under the furniture, the viewer shows it when an object is moved."""
     if "floor_patches" in json.loads((out / "meta.json").read_text()):
         return
     print("\npainting the floor under the furniture with LaMa (first run downloads the model, 93 MB)")
@@ -203,7 +174,10 @@ def inpaint(py, out):
 
 def settings_changed(out, args):
     try:
-        cfg = json.loads((out / "metrics.json").read_text())["config"]
+        if (out / "config.json").exists():
+            cfg = json.loads((out / "config.json").read_text())
+        else:
+            cfg = json.loads((out / "metrics.json").read_text())["config"]
         if args.voxel and abs(cfg["reconstruction"]["voxel_size"] - args.voxel) > 1e-9:
             return True
         if cfg["reconstruction"].get("depth", "depth") != ("depth_refined" if args.refine_depth else "depth"):
@@ -266,7 +240,6 @@ def main():
     src.add_argument("--tum", help="TUM RGB-D sequence: fr1_room, fr1_desk, fr3_long_office_household, ... or a folder")
     src.add_argument("--replica", help="Replica scene: room0..room2, office0..office4, or a folder")
     src.add_argument("--iphone", help="iPhone LiDAR recording from the Stray Scanner app, its .zip or folder")
-    src.add_argument("--scannet", help="ScanNet scan folder, e.g. scans/scene0000_00")
     ap.add_argument("--max-frames", type=int, help="convert at most this many frames")
     ap.add_argument("--refine-depth", action="store_true",
                     help="iPhone only: sharpen the LiDAR depth with Prompt Depth Anything before building the mesh")

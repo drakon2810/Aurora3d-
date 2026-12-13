@@ -1,12 +1,3 @@
-"""Sharper depth for iPhone scans with Prompt Depth Anything (Lin et al., CVPR 2025).
-
-The network looks at the colour image and takes the coarse 256x192 LiDAR depth as a
-prompt, so the result keeps the metric scale of the LiDAR but has the edges of the
-image. It returns depth for every pixel, also where the LiDAR saw nothing, so
-those parts are guesses.
-https://github.com/DepthAnything/PromptDA, weights under Apache-2.0.
-"""
-
 import numpy as np
 from PIL import Image
 
@@ -30,7 +21,6 @@ class DepthRefiner:
         self.model = AutoModelForDepthEstimation.from_pretrained(self.model_name).to(self.device).eval()
 
     def __call__(self, color, lidar_mm):
-        """color: (H, W, 3) uint8, lidar_mm: (h, w) LiDAR depth in mm -> (H, W) depth in m."""
         inputs = self.processor(images=color, prompt_depth=lidar_mm.astype(np.float32), return_tensors="pt")
         inputs = inputs.to(self.device)
         with self.torch.no_grad():
@@ -40,8 +30,6 @@ class DepthRefiner:
 
 
 def refine_scene(scene, refiner, folder="depth_refined", overwrite=False, progress=None):
-    """Writes refined depth (uint16 mm, same size as depth/) for every frame of the scene.
-    Frames that are already there are kept unless overwrite is set or the model changed."""
     out = scene.root / folder
     out.mkdir(exist_ok=True)
     stamp = out / "model.txt"

@@ -21,7 +21,6 @@ def _progress(done, total):
 
 
 def fetch(request, read=True, tries=8):
-    """urlopen that waits and tries again when the server is busy (429 Too Many Requests) or the connection drops."""
     for attempt in range(tries):
         try:
             if not read:
@@ -75,8 +74,6 @@ class RangeNotSupported(Exception):
 
 
 class HttpRangeFile(io.RawIOBase):
-    """Seekable read-only view of a remote file using HTTP range requests."""
-
     def __init__(self, url):
         self.url = url
         self.pos = 0
@@ -119,11 +116,6 @@ class HttpRangeFile(io.RawIOBase):
 
 
 def extract_from_remote_zip(url, dest, keep, cache_zip=None):
-    """Extract members for which keep(name) is true.
-
-    Tries to read only those members with range requests; if the server does
-    not support it, downloads the whole archive to cache_zip first.
-    """
     dest = Path(dest)
     try:
         raw = HttpRangeFile(url)

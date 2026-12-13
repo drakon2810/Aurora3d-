@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from plyfile import PlyData, PlyElement
 
-from aurora3d.labels import SCANNET20, class_colors
+from aurora3d.labels import ROOM20, class_colors
 
 
 def write_ply(path, vertices, colors, triangles):
@@ -17,8 +17,8 @@ def write_ply(path, vertices, colors, triangles):
     PlyData([PlyElement.describe(v, "vertex"), PlyElement.describe(f, "face")]).write(str(path))
 
 
-def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, metrics=None, name="", up=(0, 0, 1),
-                      texture=None, classes=SCANNET20):
+def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, instances, name="", up=(0, 0, 1),
+                      texture=None, classes=ROOM20):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_ply(out / "mesh.ply", vertices, colors, triangles)
@@ -30,7 +30,6 @@ def export_for_viewer(out_dir, vertices, colors, triangles, semantic, instance, 
         "up": [round(float(v), 4) for v in up],
         "classes": [{"id": i, "name": n, "color": c.tolist()} for i, (n, c) in enumerate(zip(classes, class_colors(classes)))],
         "instances": instances,
-        "metrics": metrics or {},
     }
     if texture:
         meta["texture"] = texture

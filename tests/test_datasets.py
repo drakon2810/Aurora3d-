@@ -47,16 +47,14 @@ def test_tum_convert(tmp_path):
     (seq / "depth.txt").write_text("\n".join(depth_lines))
     s = np.sqrt(0.5)
     gt = ["# timestamp tx ty tz qx qy qz qw"]
-    # moving along x, rotated 90 deg about z, mocap ends at 100.25 s
     gt += [f"{t:.4f} {t - 100:.4f} 2 3 0 0 {s} {s}" for t in np.arange(99.9, 100.2501, 0.01)]
     (seq / "groundtruth.txt").write_text("\n".join(gt))
 
     n = tum.convert_tum(seq, tmp_path / "out")
-    assert n == 3  # the last frame is after the end of the mocap data
+    assert n == 3
     scene = FrameScene(tmp_path / "out")
     f = scene.load(0)
     assert np.allclose(f.depth, 1.0)
-    # pose is taken at depth time (100.005) minus 20 ms
     assert np.allclose(f.pose[:3, 3], [-0.015, 2, 3], atol=1e-4)
     assert np.allclose(f.pose[:3, :3], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], atol=1e-6)
     assert np.isclose(scene.intrinsic[0, 0], 525.0)
@@ -87,8 +85,6 @@ def test_replica_convert(tmp_path):
 
 
 def _stray_recording(folder, frames=3):
-    """Phone held upright: the world up points to the left of the landscape video.
-    A bright square in the video and a near square in the depth mark one point."""
     for d in ("depth", "confidence"):
         (folder / d).mkdir(parents=True)
     R = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1]], float)
@@ -113,7 +109,6 @@ def _stray_recording(folder, frames=3):
         for packet in stream.encode():
             video.mux(packet)
     (folder / "odometry.csv").write_text("\n".join(rows) + "\n")
-    # (0.1, 0.05, 1) in the camera, at pixel (37.5, 26.5) of the video
     return R @ np.array([0.1, 0.05, 1.0])
 
 
@@ -135,7 +130,6 @@ def test_iphone_convert(tmp_path):
     u, v = int(round(u)), int(round(v))
     assert frame.depth[v, u] == pytest.approx(1.0)
     assert frame.color[v, u].min() > 200
-    # world up points up in the stored images
     assert (frame.pose[:3, :3].T @ [0, 1, 0])[1] < -0.9
     lidar = np.asarray(Image.open(out / "lidar" / "1.png"))
     assert lidar.shape == (32, 24) and lidar.max() == 3000
@@ -197,7 +191,6 @@ class RangeHandler(SimpleHTTPRequestHandler):
 
 
 class BusyHandler(RangeHandler):
-    """Every other request gets 429 Too Many Requests, like the ETH server when it is busy."""
     calls = 0
 
     def do_GET(self):
@@ -233,7 +226,7 @@ def test_remote_zip(tmp_path, ranges, busy):
                                     cache_zip=tmp_path / "cache" / "Replica.zip")
     finally:
         server.shutdown()
-    assert n == 5  # traj + 2 frames x (rgb, depth)
+    assert n == 5
     assert (tmp_path / "dest" / "Replica" / "room0" / "results" / "depth000005.png").exists()
     assert (tmp_path / "cache" / "Replica.zip").exists() != ranges
     assert replica.convert_replica(tmp_path / "dest" / "Replica" / "room0", tmp_path / "out", step=5) == 2

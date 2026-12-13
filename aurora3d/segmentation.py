@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import numpy as np
 from PIL import Image
 
@@ -13,7 +11,6 @@ MODELS = {
 
 
 def probs_to_label(probs):
-    """(K, H, W) class probabilities -> label map and confidence of the winning class."""
     return probs.argmax(0).astype(np.uint8), probs.max(0)
 
 
@@ -38,7 +35,6 @@ class Mask2FormerSegmenter:
 
         self.torch = torch
         self.device = device or pick_device()
-        # large is much better but too slow on a plain CPU
         model_name = model_name or ("tiny" if self.device == "cpu" else "large")
         model_name = MODELS.get(model_name, model_name)
         self.model_name = model_name
@@ -59,7 +55,7 @@ class Mask2FormerSegmenter:
     def _resize_masks(self, masks, inputs, size):
         interp = self.torch.nn.functional.interpolate
         masks = interp(masks, size=inputs["pixel_values"].shape[-2:], mode="bilinear", align_corners=False)
-        # the processor pads to a multiple of 32, cut the padding before resizing back
+        # the processor pads to a multiple of 32
         valid = inputs["pixel_mask"][0].bool()
         vh, vw = int(valid.any(1).sum()), int(valid.any(0).sum())
         return interp(masks[..., :vh, :vw], size=size, mode="bilinear", align_corners=False)[0]
@@ -67,7 +63,7 @@ class Mask2FormerSegmenter:
     def class_probs(self, image, size):
         cls, masks, inputs = self._queries(image)
         masks = self._resize_masks(masks, inputs, size)
-        probs = self.torch.einsum("qk,qhw->khw", cls[:, :-1], masks)  # drop the "no object" column
+        probs = self.torch.einsum("qk,qhw->khw", cls[:, :-1], masks)
         probs = probs / probs.sum(0, keepdim=True).clamp(min=1e-6)
         return probs.float().cpu().numpy()
 
@@ -75,14 +71,6 @@ class Mask2FormerSegmenter:
         return probs_to_label(self.class_probs(image, size))
 
     def instances(self, image, size, lut, threshold=0.8, overlap=0.8):
-        """Object segments of one image (panoptic model): class * 256 + segment number, 0 = none.
-        lut maps the model's classes to the scene's classes, IGNORE for the ones
-        that are not split into objects.
-
-        Same rules as the panoptic post-processing of Mask2Former: confident
-        queries compete for pixels, and a segment is kept if it holds on to
-        most of its own mask.
-        """
         cls, masks, inputs = self._queries(image)
         scores, labels = cls.max(-1)
         keep = (labels < cls.shape[1] - 1) & (scores > threshold)
@@ -126,7 +114,6 @@ def segment_scene(scene, segmenter, step=1, overwrite=False, progress=None):
         label, conf = segmenter(image, (scene.height, scene.width))
         Image.fromarray(label).save(seg_dir / f"{fid}.png")
         Image.fromarray((conf * 255).clip(0, 255).astype(np.uint8)).save(conf_dir / f"{fid}.png")
-    # written last, so an interrupted run is redone from the start next time
     write_classes(seg_dir, segmenter.classes)
 
 
@@ -136,7 +123,6 @@ def instance_scene(scene, segmenter, step=1, overwrite=False, progress=None):
     if overwrite:
         for f in inst_dir.glob("*.png"):
             f.unlink()
-    # masks use the class numbers of seg/, the panoptic model may list its classes differently
     names = [short_name(n) for n in scene.classes]
     objects = object_classes(scene.classes)
     lut = np.full(len(segmenter.classes), IGNORE, np.uint8)

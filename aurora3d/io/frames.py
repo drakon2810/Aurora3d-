@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from aurora3d.labels import SCANNET20
+from aurora3d.labels import ROOM20
 
 DEPTH_SHIFT = 1000.0
 
@@ -25,9 +25,6 @@ def read_matrix(path):
 
 
 class FrameScene:
-    """Scene stored in the ScanNet SensReader export layout (see README).
-    depth: folder with the depth maps, e.g. depth_refined for refined iPhone depth."""
-
     def __init__(self, root, depth="depth"):
         self.root = Path(root)
         self.depth = depth
@@ -48,11 +45,10 @@ class FrameScene:
 
     @property
     def classes(self):
-        """Class names of the label numbers in seg/ and inst/."""
         p = self.root / "seg" / "classes.txt"
         if p.exists():
             return [line.strip() for line in p.read_text().splitlines() if line.strip()]
-        return list(SCANNET20)  # segmentation made by older versions
+        return list(ROOM20)
 
     def has_segmentation(self):
         seg_dir = self.root / "seg"
@@ -93,7 +89,6 @@ class FrameScene:
     def iter_frames(self, step=1, with_seg=True):
         for fid in self.frame_ids[::step]:
             frame = self.load(fid, with_seg=with_seg)
-            # ScanNet stores -inf poses for frames with lost tracking
             if np.all(np.isfinite(frame.pose)):
                 yield frame
 
@@ -102,13 +97,5 @@ class FrameScene:
         return np.array([p for p in out if np.all(np.isfinite(p))])
 
     def up_direction(self):
-        # people hold the camera roughly upright, so the average camera "up" (-y) is the world up
         up = -self.poses(step=max(1, len(self.frame_ids) // 200))[:, :3, 1].mean(0)
         return up / np.linalg.norm(up)
-
-    def load_gt(self):
-        p = self.root / "gt" / "gt_points.npz"
-        if not p.exists():
-            return None
-        d = np.load(p)
-        return d["points"], d["semantic"], d["instance"]

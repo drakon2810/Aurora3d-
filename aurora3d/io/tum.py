@@ -1,8 +1,3 @@
-"""TUM RGB-D benchmark sequences -> frame layout.
-
-https://cvg.cit.tum.de/data/datasets/rgbd-dataset
-"""
-
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +6,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 BASE_URL = "https://cvg.cit.tum.de/rgbd/dataset"
 
-# fr1/fr2 depth is pre-registered to the distorted color image, so TUM recommends
-# the ROS default intrinsics there; fr3 images are already undistorted.
+# TUM recommends the ROS default intrinsics for fr1/fr2, fr3 is already undistorted
 INTRINSICS = {
     "freiburg1": (525.0, 525.0, 319.5, 239.5),
     "freiburg2": (525.0, 525.0, 319.5, 239.5),
@@ -22,7 +16,6 @@ DEPTH_SCALE = 5000.0
 
 
 def sequence_name(name):
-    """'fr1_room' or 'rgbd_dataset_freiburg1_room' -> 'rgbd_dataset_freiburg1_room'."""
     if name.startswith("rgbd_dataset_"):
         return name
     if name.startswith("fr") and name[2].isdigit() and name[3] == "_":
@@ -56,7 +49,6 @@ def _nearest(t, times):
 
 
 def interpolate_poses(gt, times, max_gap=0.05):
-    """Camera-to-world poses at the given times (linear position, slerp rotation)."""
     t, idx = np.unique(gt[:, 0], return_index=True)
     gt = gt[idx]
     i = np.clip(np.searchsorted(t, times), 1, len(t) - 1)
@@ -71,8 +63,6 @@ def interpolate_poses(gt, times, max_gap=0.05):
 
 
 def convert_tum(seq_dir, out_dir, step=1, max_frames=None, max_dt=0.02, pose_time_offset=-0.02):
-    """pose_time_offset: poses are taken at depth timestamp + offset. On fr1_room the
-    depth frames line up best with mocap about 20 ms before their timestamp."""
     seq_dir, out = Path(seq_dir), Path(out_dir)
     rgb = _read_list(seq_dir / "rgb.txt")
     depth = _read_list(seq_dir / "depth.txt")

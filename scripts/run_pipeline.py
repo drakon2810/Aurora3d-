@@ -27,7 +27,6 @@ def main():
         scale = rc["voxel_size"] / args.voxel
         rc["sdf_trunc"] /= scale
         rc["voxel_size"] = args.voxel
-        # a finer mesh has more vertices per square metre
         rc["min_triangles"] = round(rc["min_triangles"] * scale ** 2)
         inst["min_cell_vertices"] = round(inst["min_cell_vertices"] * scale ** 2)
         inst["min_vertices"] = round(inst["min_vertices"] * scale ** 2)

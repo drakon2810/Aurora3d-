@@ -1,9 +1,3 @@
-"""Replica scenes as rendered by NICE-SLAM -> frame layout.
-
-Layout: <scene>/results/frame000000.jpg, depth000000.png, <scene>/traj.txt
-https://github.com/cvg/nice-slam
-"""
-
 import re
 from pathlib import Path
 
@@ -21,7 +15,6 @@ FRAME_RE = re.compile(r"(?:^|/)results/(frame|depth)(\d+)\.(jpg|png)$")
 
 
 def wanted_member(name, scene, step=1, max_frames=None):
-    """Whether a member of Replica.zip is needed for this scene and frame step."""
     if f"/{scene}/" not in "/" + name:
         return False
     if name.endswith(f"{scene}/traj.txt"):

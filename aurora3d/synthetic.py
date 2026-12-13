@@ -1,11 +1,3 @@
-"""Synthetic box-model room in the ScanNet frame layout.
-
-Segmentation is simulated by corrupting the GT label maps (boundaries,
-confused classes, random blobs, blurry frames), and instance masks by eroding,
-dropping and sometimes merging the GT instances, so the pipeline can be run
-without ScanNet or a GPU.
-"""
-
 from pathlib import Path
 
 import numpy as np
@@ -13,9 +5,9 @@ import open3d as o3d
 from PIL import Image, ImageFilter
 from scipy import ndimage
 
-from aurora3d.labels import IGNORE, SCANNET20, colorize
+from aurora3d.labels import IGNORE, ROOM20, colorize
 
-C = {name: i for i, name in enumerate(SCANNET20)}
+C = {name: i for i, name in enumerate(ROOM20)}
 
 ALBEDO = {
     "wall": (205, 198, 184), "floor": (150, 108, 72), "ceiling": (235, 235, 232),
@@ -35,7 +27,7 @@ INTRINSIC = np.array([[577.87, 0, 319.5], [0, 577.87, 239.5], [0, 0, 1]])
 
 
 def _room_parts():
-    parts = []  # (class name, instance id, min corner, max corner)
+    parts = []
 
     def add(name, inst, lo, hi):
         parts.append((name, inst, np.array(lo, float), np.array(hi, float)))
@@ -55,7 +47,6 @@ def _room_parts():
     add("bed", 4, (0.1, 2.3, 0), (2.1, 3.85, 0.5))
     add("bed", 4, (0.1, 3.85, 0), (2.1, 3.95, 1.0))
 
-    # two tables pushed together, and two cabinets side by side
     for inst, x0, x1 in ((5, 2.8, 4.0), (11, 4.0, 4.9)):
         add("table", inst, (x0, 1.4, 0.72), (x1, 2.2, 0.76))
         for x in (x0 + 0.03, x1 - 0.08):
@@ -139,7 +130,7 @@ def render(scene, pose, mesh_normals, tri_albedo, tri_cls, tri_inst, rng):
     hit = np.isfinite(t)
     prim[~hit] = 0
 
-    depth = np.where(hit, t, 0).reshape(HEIGHT, WIDTH)  # dirs_cam has z = 1, so t is depth
+    depth = np.where(hit, t, 0).reshape(HEIGHT, WIDTH)
     normals = mesh_normals[prim]
     light = np.array([0.3, 0.5, 0.8])
     light /= np.linalg.norm(light)
@@ -177,7 +168,7 @@ def simulate_segmentation(label, inst, rng, blurry=False):
         if i < 0 or rng.random() > p_confuse:
             continue
         mask = inst == i
-        name = SCANNET20[np.bincount(label[mask]).argmax()]
+        name = ROOM20[np.bincount(label[mask]).argmax()]
         if name in CONFUSIONS:
             region = mask & (rng.random(mask.shape) < rng.uniform(0.5, 1.0))
             region = ndimage.binary_closing(region, iterations=2) & mask
@@ -190,7 +181,7 @@ def simulate_segmentation(label, inst, rng, blurry=False):
         ry, rx = rng.integers(15, 60, 2)
         blob = ((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2 < 1
         blob &= label != IGNORE
-        pred[blob] = rng.integers(0, len(SCANNET20))
+        pred[blob] = rng.integers(0, len(ROOM20))
         conf[blob] = rng.uniform(0.25, 0.55, blob.sum())
 
     if blurry:
@@ -200,9 +191,6 @@ def simulate_segmentation(label, inst, rng, blurry=False):
 
 
 def simulate_instances(label, inst, rng):
-    """Instance masks like a panoptic model gives them: class * 256 + segment id, 0 = none.
-    Segment ids are random per frame, some instances are missed and some
-    instances of one class are merged into one segment."""
     out = np.zeros(label.shape, np.uint16)
     ids = [i for i in np.unique(inst) if i >= 0]
     seg_ids = rng.permutation(len(ids)) + 1
@@ -220,42 +208,16 @@ def simulate_instances(label, inst, rng):
     return out
 
 
-def _sample_box_surface(lo, hi, n, rng):
-    size = hi - lo
-    areas = np.array([size[1] * size[2], size[0] * size[2], size[0] * size[1]] * 2)
-    face = rng.choice(6, n, p=areas / areas.sum())
-    p = lo + rng.random((n, 3)) * size
-    axis = face % 3
-    side = face >= 3
-    p[np.arange(n), axis] = np.where(side, hi[axis], lo[axis])
-    return p.astype(np.float32)
-
-
-def sample_gt_points(parts, density=2500, rng=None):
-    rng = rng or np.random.default_rng(0)
-    pts, sem, ins = [], [], []
-    for name, inst, lo, hi in parts:
-        if name not in C:
-            continue
-        size = hi - lo
-        area = 2 * (size[0] * size[1] + size[1] * size[2] + size[0] * size[2])
-        p = _sample_box_surface(lo, hi, max(50, int(area * density)), rng)
-        pts.append(p)
-        sem.append(np.full(len(p), C[name], np.uint8))
-        ins.append(np.full(len(p), inst, np.int32))
-    return np.concatenate(pts), np.concatenate(sem), np.concatenate(ins)
-
-
 def make_scene(out_dir, n_frames=120, simulate_seg=True, seed=0):
     rng = np.random.default_rng(seed)
     out = Path(out_dir)
-    for d in ("color", "depth", "pose", "intrinsic", "label", "gt"):
+    for d in ("color", "depth", "pose", "intrinsic", "label"):
         (out / d).mkdir(parents=True, exist_ok=True)
     if simulate_seg:
         for d in ("seg", "seg_conf", "inst"):
             (out / d).mkdir(exist_ok=True)
         for d in ("seg", "inst"):
-            (out / d / "classes.txt").write_text("\n".join(SCANNET20) + "\n")
+            (out / d / "classes.txt").write_text("\n".join(ROOM20) + "\n")
 
     mesh, tri_cls, tri_inst, parts = build_room()
     part_of_tri = np.repeat(np.arange(len(parts)), 12)
@@ -287,7 +249,4 @@ def make_scene(out_dir, n_frames=120, simulate_seg=True, seed=0):
             Image.fromarray(simulate_instances(label, inst, rng)).save(out / "inst" / f"{i}.png")
         if i == 0:
             Image.fromarray(colorize(label)).save(out / "preview_label.png")
-
-    pts, sem, ins = sample_gt_points(parts, rng=rng)
-    np.savez_compressed(out / "gt" / "gt_points.npz", points=pts, semantic=sem, instance=ins)
     return out

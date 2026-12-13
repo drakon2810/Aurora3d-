@@ -13,7 +13,7 @@ RGB-D кадры + позы камеры
 меш + 2D метки ──> проекция 2D→3D с проверкой видимости по глубине
                    и голосованием по кадрам ──> класс каждой вершины
                ──> группировка по классам и 2D маскам объектов ──> экземпляры
-               ──> сравнение со ScanNet GT (mIoU по 20 классам) ──> Three.js просмотрщик
+               ──> Three.js просмотрщик
 меш + RGB кадры ──> текстура (textured.glb)
 ```
 
@@ -21,8 +21,7 @@ RGB-D кадры + позы камеры
 
 ```
 aurora3d/
-  io/frames.py      чтение сцены (формат экспорта ScanNet)
-  io/scannet.py     распаковка .sens, чтение GT разметки ScanNet
+  io/frames.py      чтение сцены
   io/tum.py         конвертер TUM RGB-D
   io/replica.py     конвертер Replica (NICE-SLAM)
   io/iphone.py      конвертер записей iPhone из Stray Scanner
@@ -35,11 +34,10 @@ aurora3d/
   instances.py      разделение на объекты
   texture.py        текстура из кадров, экспорт GLB
   inpaint.py        пол под мебелью: вид сверху и дорисовка LaMa
-  evaluation.py     mIoU, точность, метрики экземпляров
   export.py         экспорт для просмотрщика
-  labels.py         классы ADE20K и ScanNet20, цвета, маппинг ADE20K → ScanNet20
+  labels.py         классы ADE20K, 20 основных классов комнаты, цвета
 run.py              запуск всего одной командой
-scripts/            make_synthetic_scene, prepare_scannet, prepare_dataset, run_segmentation, run_pipeline,
+scripts/            make_synthetic_scene, prepare_dataset, run_segmentation, run_pipeline,
                     refine_depth, inpaint_floor
 configs/default.yaml
 viewer/             просмотрщик на Three.js
@@ -69,7 +67,6 @@ python3 run.py        # на Windows: python run.py
 | `python3 run.py --replica room0` | комната из Replica (версия NICE-SLAM), скачивается сама |
 | `python3 run.py --iphone ~/Downloads/scan.zip` | своя съёмка на iPhone с LiDAR (приложение Stray Scanner), zip или папка |
 | `--refine-depth` | только для iPhone: уточнить глубину сетью Prompt Depth Anything перед сборкой меша |
-| `python3 run.py --scannet scans/scene0000_00` | сцена ScanNet: распаковка `.sens`, сегментация, реконструкция |
 | `python3 run.py --scene data/my_scene` | своя сцена в формате кадров (см. «Формат сцены») |
 | `--weighting uniform` | простое большинство голосов вместо взвешенного |
 | `--recompute` | пересчитать всё заново (для TUM, Replica и iPhone заново конвертирует кадры и сегментацию, загрузки берутся из кэша) |
@@ -120,17 +117,16 @@ Put all objects back возвращает все. Положение не сох
 
 ### Синтетическая комната
 
-Комната позволяет прогнать весь пайплайн без ScanNet и без GPU: кадры рендерятся из простой
+Комната позволяет прогнать весь пайплайн без настоящих кадров и без GPU: кадры рендерятся из простой
 модели комнаты, а сегментация имитируется (ошибки на границах, путаница похожих классов,
 случайные пятна, размытые кадры).
 
 ### Где взять настоящие кадры
 
-| Датасет | Что это | GT для mIoU | Загрузка |
-|---|---|---|---|
-| [TUM RGB-D](https://cvg.cit.tum.de/data/datasets/rgbd-dataset) | реальный Kinect, позы с motion capture | нет | `--tum fr1_room`, архив сцены несколько сотен МБ |
-| [Replica (NICE-SLAM)](https://github.com/cvg/nice-slam) | фотореалистичный рендер сканов комнат, идеальная глубина | нет | `--replica room0`, скачиваются только нужные кадры из общего архива |
-| [ScanNet](http://www.scan-net.org/) | реальные сканы с разметкой | да | после подписания условий, `--scannet ...` |
+| Датасет | Что это | Загрузка |
+|---|---|---|
+| [TUM RGB-D](https://cvg.cit.tum.de/data/datasets/rgbd-dataset) | реальный Kinect, позы с motion capture | `--tum fr1_room`, архив сцены несколько сотен МБ |
+| [Replica (NICE-SLAM)](https://github.com/cvg/nice-slam) | фотореалистичный рендер сканов комнат, идеальная глубина | `--replica room0`, скачиваются только нужные кадры из общего архива |
 
 Позы TUM интерполируются на момент кадра глубины минус 20 мс: на `fr1_room` с этим сдвигом
 кадры глубины между собой совпадают заметно лучше (расхождение ~1.4 см вместо ~2.2 см).
@@ -174,41 +170,29 @@ python3 run.py --iphone ~/Downloads/scan.zip
 запуске, лицензия Apache-2.0. Для TUM и Replica эта опция не нужна: там нет подсказки с лидара,
 а у Replica глубина и так идеальная.
 
-### ScanNet
-
-1. Получить доступ к ScanNet (подписать условия использования, придёт скрипт `download-scannet.py`).
-2. Скачать одну сцену с типами файлов `.sens`, `_vh_clean_2.ply`, `_vh_clean_2.labels.ply`,
-   `_vh_clean_2.0.010000.segs.json`, `.aggregation.json`.
-3. `python3 run.py --scannet путь/к/scans/scene0000_00`
-
-Чтобы сравнение с GT шло по тем же вершинам, можно взять меш ScanNet вместо TSDF:
-`--mesh путь/к/scene0000_00_vh_clean_2.ply`.
-
 ### По шагам
 
 `run.py` вызывает скрипты из `scripts/`, их можно запускать и по отдельности (из активированного `.venv`):
 
 ```bash
 python scripts/make_synthetic_scene.py --out data/synthetic_room
-python scripts/prepare_scannet.py --scan scans/scene0000_00 --out data/scene0000_00
 python scripts/prepare_dataset.py tum fr1_room
 python scripts/prepare_dataset.py replica room0
 python scripts/prepare_dataset.py iphone ~/Downloads/scan.zip
 python scripts/refine_depth.py --scene data/iphone_scan
-python scripts/run_segmentation.py --scene data/scene0000_00 --step 5
-python scripts/run_pipeline.py --scene data/scene0000_00 --weighting weighted
-python scripts/inpaint_floor.py --out output/scene0000_00
-python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/scene0000_00
+python scripts/run_segmentation.py --scene data/replica_room0 --step 5
+python scripts/run_pipeline.py --scene data/replica_room0 --weighting weighted
+python scripts/inpaint_floor.py --out output/replica_room0
+python -m http.server 8000   # http://localhost:8000/viewer/?data=../output/replica_room0
 ```
 
 ## Классы
 
 Mask2Former обучен на ADE20K и различает 150 классов: кроме мебели там есть подушки, лампы,
 вазы, книги, растения, потолок и т. д. Все они сохраняются в метках кадров, в 3D и в
-просмотрщике. Для сравнения со ScanNet (mIoU) классы сводятся к 20 классам ScanNet
-(кресло → стул, жалюзи → шторы, ковёр → пол, …), классы без пары, например подушка или лампа,
-в оценке считаются неразмеченными. Сегментация старых версий с 20 классами при следующем
-запуске `run.py` пересчитывается сама.
+просмотрщике. Чтобы решить, что считать отдельным предметом, а что поверхностью, классы
+сводятся к 20 основным классам комнаты (кресло → стул, жалюзи → шторы, ковёр → пол, …).
+Сегментация старых версий с 20 классами при следующем запуске `run.py` пересчитывается сама.
 
 ## Голосование
 
@@ -254,7 +238,7 @@ RGB видно мелкие детали, а не размытые цвета в
 если сеть на кадрах видит их отдельно. Параметры в разделе `instances` конфига.
 
 Результат прогона: `mesh.ply`, `semantic.bin`, `instance.bin`, `textured.glb`, `meta.json` (для просмотрщика),
-`labels.npz` (метки, матрица голосов, число наблюдений) и `metrics.json`.
+`labels.npz` (метки, матрица голосов, число наблюдений) и `config.json` (настройки прогона).
 
 ## Формат сцены
 
@@ -268,7 +252,6 @@ RGB видно мелкие детали, а не размытые цвета в
   seg/classes.txt                 названия классов по порядку номеров
   seg_conf/<id>.png               уверенность 0..255
   inst/<id>.png                   маски объектов, uint16: класс * 256 + номер, 0 = нет
-  gt/gt_points.npz                точки с GT метками для оценки (необязательно)
 ```
 
 Этот же формат подойдёт для собственных съёмок (например, COLMAP), достаточно

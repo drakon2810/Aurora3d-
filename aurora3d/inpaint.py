@@ -1,14 +1,3 @@
-"""Floor under the furniture for the viewer.
-
-The camera never sees the floor under a bed or a wardrobe, so when an object is
-moved away in the viewer there is a hole. For every object that stands on the
-floor we look at the floor around it from above, and LaMa (Suvorov et al.,
-WACV 2022) paints the part nobody saw. The result is a square picture that the
-viewer lays a few millimetres under the floor, so it shows only through holes.
-
-Model: ONNX export of big-lama from the OpenCV model zoo, Apache-2.0.
-"""
-
 import hashlib
 from pathlib import Path
 
@@ -20,7 +9,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
 
 from aurora3d.io.download import download
-from aurora3d.labels import IGNORE, SCANNET20, scannet20_lut
+from aurora3d.labels import IGNORE, ROOM20, room20_lut
 from aurora3d.texture import _bilinear
 
 MODEL_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/"
@@ -45,9 +34,7 @@ class Lama:
         self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
     def __call__(self, rgb, mask):
-        """rgb: 512x512x3 uint8, mask: 512x512 bool, True where to paint."""
         m = mask.astype(np.float32)[None, None]
-        # this export keeps colours better in BGR order, like the OpenCV demo feeds it
         x = rgb[..., ::-1].astype(np.float32).transpose(2, 0, 1)[None] / 255 * (1 - m)
         out = self.session.run(None, {"image": x, "mask": m})[0][0]
         out = out.transpose(1, 2, 0)[..., ::-1].clip(0, 255).astype(np.uint8)
@@ -55,13 +42,11 @@ class Lama:
 
 
 def nearest_fill(rgb, mask):
-    """Stand-in for LaMa: every painted pixel takes the colour of the nearest known one."""
     iy, ix = ndimage.distance_transform_edt(mask, return_distances=False, return_indices=True)
     return rgb[iy, ix]
 
 
 def floor_axes(up):
-    """Rows: x along the floor, up, z along the floor."""
     up = np.asarray(up, np.float64)
     up = up / np.linalg.norm(up)
     x = np.cross(up, [1.0, 0, 0] if abs(up[0]) < 0.9 else [0, 1.0, 0])
@@ -70,12 +55,11 @@ def floor_axes(up):
 
 
 def floor_classes(classes):
-    to20 = scannet20_lut(classes)
-    return [i for i in range(len(classes)) if to20[i] != IGNORE and SCANNET20[to20[i]] == "floor"]
+    to20 = room20_lut(classes)
+    return [i for i in range(len(classes)) if to20[i] != IGNORE and ROOM20[to20[i]] == "floor"]
 
 
 def object_parts(local, triangles, semantic, instance, obj_id, floor_h, floor_top, blocked, is_floor, cell=0.05):
-    """Vertices of an object near the floor, grouped as in the viewer (loose things on top left out)."""
     seed = instance == obj_id
     keys = np.floor(local[:, [0, 2]] / cell).astype(np.int64)
     keys = keys[:, 0] * 100000 + keys[:, 1]
@@ -92,7 +76,6 @@ def object_parts(local, triangles, semantic, instance, obj_id, floor_h, floor_to
 
 
 def _raster(points, origin, px, dilate=0.0):
-    """Pixels hit by points (x, z on the floor), grown by `dilate` metres."""
     ij = np.floor((points - origin) / px).astype(np.int64)
     ok = (ij >= 0).all(1) & (ij < SIZE).all(1)
     img = np.zeros((SIZE, SIZE), bool)
@@ -103,7 +86,6 @@ def _raster(points, origin, px, dilate=0.0):
 
 
 def _footprint(points, origin, px, grow):
-    """Convex outline of the object seen from above, grown by `grow` metres."""
     ij = (points - origin) / px
     img = Image.new("L", (SIZE, SIZE), 0)
     try:
@@ -118,7 +100,6 @@ def _footprint(points, origin, px, grow):
 def floor_patches(vertices, triangles, colors, semantic, instance, instances, classes, up,
                   corner_uv=None, atlas=None, paint=nearest_fill, margin=0.4, contact=0.03, grow=0.1,
                   on_floor=0.15, progress=None):
-    """One patch per object that stands on the floor: (instance id, RGBA image, input with mask, 4 corners)."""
     axes = floor_axes(up)
     local = vertices @ axes.T
     is_floor = np.isin(semantic, floor_classes(classes))
@@ -147,7 +128,7 @@ def floor_patches(vertices, triangles, colors, semantic, instance, instances, cl
         p = local[object_parts(local, triangles, semantic, instance, inst["id"], h, h_top, blocked, is_floor)]
         lo, hi = p[:, [0, 2]].min(0), p[:, [0, 2]].max(0)
         if p[:, 1].min() - h > on_floor:
-            continue  # hangs on a wall or lies on something else
+            continue
 
         side = (hi - lo).max() + 2 * margin
         px = side / SIZE
@@ -173,13 +154,10 @@ def floor_patches(vertices, triangles, colors, semantic, instance, instances, cl
         rgb = rgb.reshape(SIZE, SIZE, 3)
         hit = hit.reshape(SIZE, SIZE)
 
-        # the floor right at the object's foot often carries its colour
         foot = _raster(p[p[:, 1] < h + 0.1][:, [0, 2]], origin, px, contact)
         mask = ~hit | foot
         if (~mask).mean() < 0.1:
-            continue  # too little floor around to paint from
-        # the network paints only what the viewer shows, the rest of the hole gets the
-        # typical floor colour, otherwise the network sees a huge hole and paints mud
+            continue
         alpha = _footprint(p[:, [0, 2]], origin, px, grow)
         context = rgb.copy()
         context[mask] = np.median(rgb[~mask], axis=0)

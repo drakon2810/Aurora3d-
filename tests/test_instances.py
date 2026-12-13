@@ -3,14 +3,13 @@ from PIL import Image
 
 from aurora3d.instances import cluster_instances, contract
 from aurora3d.io.frames import FrameScene
-from aurora3d.labels import SCANNET20
+from aurora3d.labels import ROOM20
 from aurora3d.projection import VoteConfig
 
-TABLE = SCANNET20.index("table")
+TABLE = ROOM20.index("table")
 
 
 def test_contract_keeps_groups_apart():
-    # two cliques, weak positive bridge and strong negative evidence between them
     a, b, w = [], [], []
     for group in (range(0, 4), range(4, 8)):
         for i in group:
@@ -48,7 +47,7 @@ def _top_down_scene(root, n_frames=4, w=320, h=240, f=200.0):
     K[0, 2], K[1, 2] = w / 2, h / 2
     np.savetxt(root / "intrinsic" / "intrinsic_depth.txt", K)
     pose = np.eye(4)
-    pose[:3, :3] = np.diag([1.0, -1.0, -1.0])  # looking straight down
+    pose[:3, :3] = np.diag([1.0, -1.0, -1.0])
     pose[:3, 3] = (1.0, 0.5, 2.0)
     inst = np.where(np.arange(w) < w // 2, TABLE * 256 + 1, TABLE * 256 + 2)
     for i in range(n_frames):
@@ -62,14 +61,13 @@ def _top_down_scene(root, n_frames=4, w=320, h=240, f=200.0):
 
 def test_masks_split_touching_tables(tmp_path):
     scene = _top_down_scene(tmp_path / "scene")
-    v = _plane(0, 2)  # two tables pushed together, the masks split them at x = 1
+    v = _plane(0, 2)
     labels = np.full(len(v), TABLE, np.uint8)
     cfg = VoteConfig(frame_step=1)
 
     inst, n = cluster_instances(v, labels, min_vertices=100)
     assert n == 0 and len(set(inst)) == 1
 
-    # a frame that sees no object at all is skipped
     away = np.loadtxt(scene.root / "pose" / "0.txt")
     away[0, 3] = 50.0
     np.savetxt(scene.root / "pose" / "0.txt", away)

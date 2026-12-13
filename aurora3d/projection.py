@@ -13,8 +13,7 @@ class VoteConfig:
     max_depth: float = 4.0
     depth_tol: float = 0.03
     depth_tol_rel: float = 0.02
-    weighting: str = "uniform"  # uniform | weighted
-    # exponents of the weight terms, 0 switches a term off
+    weighting: str = "uniform"
     w_confidence: float = 1.0
     w_angle: float = 1.0
     w_distance: float = 1.0
@@ -46,7 +45,6 @@ def observation_weights(cfg, conf, cos_angle, z, sharpness):
 
 
 def visible_vertices(vertices, frame, K, cfg):
-    """Indices of vertices seen in the frame and their pixel coordinates / depth."""
     world_to_cam = np.linalg.inv(frame.pose)
     pc = vertices @ world_to_cam[:3, :3].T + world_to_cam[:3, 3]
     z = pc[:, 2]
@@ -66,20 +64,12 @@ def visible_vertices(vertices, frame, K, cfg):
 
 
 def project_labels(scene, vertices, normals, cfg, progress=None):
-    """Accumulate per-vertex class votes from all segmented frames.
-
-    Returns (labels, votes, classes, n_obs): labels is the argmax class per
-    vertex (IGNORE if the vertex never got a valid vote), votes the (N, C)
-    weighted votes for the C classes that appear in the frames (their numbers
-    in `classes`) and n_obs how many frames saw each vertex.
-    """
     if not scene.has_segmentation():
         raise RuntimeError(f"{scene.root} has no seg/ folder, run segmentation first")
 
     vertices = np.asarray(vertices, dtype=np.float64)
     normals = np.asarray(normals, dtype=np.float64)
     n = len(vertices)
-    # one column per class seen so far, with 150 classes a full matrix would not fit in memory
     column = np.full(256, -1)
     classes = []
     votes = np.zeros((n, 16), dtype=np.float32)

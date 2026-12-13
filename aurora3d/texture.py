@@ -13,17 +13,6 @@ from aurora3d.projection import frame_sharpness, visible_vertices
 
 
 def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, colors=None, progress=None):
-    """Pick the frame each triangle takes its colour from.
-
-    Frames are scored per 30 cm block of the surface (viewing angle, distance,
-    sharpness), so neighbouring triangles mostly come from the same frame and
-    there are fewer visible seams. A triangle that is not fully visible in its
-    block's frame falls back to the best frame of its best-seen vertex.
-
-    With vertex colours (the TSDF averages all frames) every frame also gets a
-    colour gain that brings it to the same brightness, phones change the exposure
-    all the time and the blocks would show as patches.
-    """
     fids = scene.frame_ids[::cfg.frame_step]
     q = np.floor(vertices / block).astype(np.int64)
     _, vblock = np.unique(q, axis=0, return_inverse=True)
@@ -74,8 +63,6 @@ def choose_frames(scene, vertices, normals, triangles, cfg, block=0.3, colors=No
 
 
 def exposure_gain(seen, reference, min_pixels=500):
-    """Per channel factor that takes the frame's colours to the reference colours,
-    from pixels that are neither too dark nor blown out."""
     seen, reference = seen.astype(np.float32), reference.astype(np.float32)
     ok = (seen.min(1) > 10) & (seen.max(1) < 245)
     if ok.sum() < min_pixels:
@@ -95,7 +82,6 @@ def _plane_coords(p, d):
 
 
 def _components(triangles, key, n_vertices):
-    """Connected pieces of triangles that share a vertex and have the same key."""
     corner = key[:, None] * n_vertices + triangles
     _, node = np.unique(corner.ravel(), return_inverse=True)
     node = node.reshape(-1, 3)
@@ -106,7 +92,6 @@ def _components(triangles, key, n_vertices):
 
 
 def _pack(ext, pad, size):
-    """Rectangles (in metres) into rows of the atlas, at the largest px per metre that fits."""
     order = np.argsort(-ext[:, 1], kind="stable")
     ext, pad = ext[order], pad[order]
 
@@ -147,12 +132,6 @@ def _pack(ext, pad, size):
 
 
 def unwrap(vertices, triangles, size, block=0.5, gutter=3, min_chart=10):
-    """UV layout for a room mesh, per triangle corner (T, 3, 2).
-
-    UVAtlas takes many minutes on a 1 cm mesh, this takes seconds. Every
-    triangle is projected on the axis plane its smoothed normal faces most,
-    touching triangles of one direction inside one 50 cm block form a chart.
-    """
     p = vertices[triangles]
     cross = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
     n = _unit(cross)
@@ -167,7 +146,7 @@ def unwrap(vertices, triangles, size, block=0.5, gutter=3, min_chart=10):
     dirs = np.concatenate([np.eye(3), -np.eye(3)])
     own = n @ dirs.T
     score = smooth @ dirs.T
-    score[own < 0.3] = -np.inf  # the triangle itself must not get squashed
+    score[own < 0.3] = -np.inf
     d = np.where(np.isfinite(score.max(1)), score.argmax(1), own.argmax(1))
     b = np.floor(_plane_coords(p, d).mean(1) / block).astype(np.int64)
     b -= b.min(0)
@@ -175,7 +154,6 @@ def unwrap(vertices, triangles, size, block=0.5, gutter=3, min_chart=10):
 
     chart = _components(triangles, key, len(vertices))
     for _ in range(5):
-        # small pieces join a chart they touch unless they face away from it
         small = np.bincount(chart)[chart] < min_chart
         vkey = np.full(len(vertices), -1)
         vkey[triangles[~small].ravel()] = np.repeat(key[~small], 3)
@@ -195,7 +173,6 @@ def unwrap(vertices, triangles, size, block=0.5, gutter=3, min_chart=10):
     hi = np.full((k, 2), -np.inf)
     np.minimum.at(lo, chart, uv.min(1))
     np.maximum.at(hi, chart, uv.max(1))
-    # what is left small is mostly noise on the mesh border, it gets fewer pixels
     tiny = np.bincount(chart) < min_chart
     scale = np.where(tiny, 0.25, 1.0)
     pad = np.where(tiny, 1, gutter)
@@ -225,7 +202,6 @@ def _project(frame, K, points):
 
 
 def _seen(frame, u, v, z, cfg):
-    """Points that are inside the frame and not hidden behind something closer."""
     h, w = frame.depth.shape
     ui, vi = np.rint(u).astype(np.int64), np.rint(v).astype(np.int64)
     ok = (z > cfg.min_depth) & (z < cfg.max_depth) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
@@ -235,7 +211,6 @@ def _seen(frame, u, v, z, cfg):
 
 
 def _full_color(scene, fid):
-    """The colour image at its stored size (it can be larger than the depth) and the scale."""
     img = np.asarray(Image.open(scene.color_path(fid)).convert("RGB"))
     return img, img.shape[1] / scene.width
 
@@ -245,13 +220,6 @@ def _sample(img, scale, u, v):
 
 
 def bake_texture(scene, mesh, cfg, size=4096, progress=None):
-    """UV-unwrap the mesh and fill the atlas from the frames.
-
-    Every texel first tries the frame chosen for its triangle. Texels that this
-    frame does not see (outside the image or behind something) take the best frame
-    that does see them, and texels no frame sees keep the TSDF vertex colour,
-    otherwise they would get the colour of whatever stands in front of them.
-    Returns (texture HxWx3 uint8, per-corner uv (T, 3, 2), triangles)."""
     vertices = np.asarray(mesh.vertices)
     triangles = np.asarray(mesh.triangles).astype(np.int64)
     normals = np.asarray(mesh.vertex_normals)
@@ -314,16 +282,13 @@ def bake_texture(scene, mesh, cfg, size=4096, progress=None):
         tex[unseen] = baked["col"].numpy().reshape(-1, 3)[unseen]
 
     tex = tex.clip(0, 255).astype(np.uint8)
-    # empty space between charts takes the nearest colour, otherwise mipmaps darken the seams
+    # fill the gaps between charts, otherwise mipmaps darken the seams
     empty = (frame_map < 0).reshape(size, size)
     iy, ix = ndimage.distance_transform_edt(empty, return_distances=False, return_indices=True)
     return tex.reshape(size, size, 3)[iy, ix], uv, triangles
 
 
 def write_glb(path, vertices, triangles, uv, texture, quality=90):
-    """Textured mesh as binary glTF, unlit so the baked colours show as they are.
-    uv is per triangle corner (Open3D convention, v up), vertices get split where
-    corners of one vertex have different uv."""
     corner_v = triangles.reshape(-1)
     corner_uv = np.round(uv.reshape(-1, 2) * (1 << 24)).astype(np.int64)
     keys = np.column_stack([corner_v, corner_uv])
@@ -379,7 +344,6 @@ def write_glb(path, vertices, triangles, uv, texture, quality=90):
 
 
 def read_glb(path):
-    """Corner uv (glTF convention, v down) per triangle and the atlas of a file from write_glb."""
     data = Path(path).read_bytes()
     n = struct.unpack_from("<I", data, 12)[0]
     gltf = json.loads(data[20:20 + n])

@@ -3,16 +3,13 @@ import heapq
 import numpy as np
 from scipy import sparse
 
-from aurora3d.labels import SCANNET20, object_classes
+from aurora3d.labels import ROOM20, object_classes
 from aurora3d.projection import visible_vertices
 
-R = 1 << 16  # cell key layout: class | x | y | z, 16 bits each
+R = 1 << 16
 
 
-def voxel_cells(vertices, labels, cell, min_cell_vertices=1, classes=SCANNET20):
-    """Put object (non wall/floor) vertices into voxel cells of one class each.
-    Cells with fewer than `min_cell_vertices` vertices are dropped as noise.
-    Returns the cell of every vertex (-1 for none) and the sorted cell keys."""
+def voxel_cells(vertices, labels, cell, min_cell_vertices=1, classes=ROOM20):
     idx = np.flatnonzero(object_classes(classes)[labels])
     cell_of = np.full(len(vertices), -1, dtype=np.int64)
     if len(idx) == 0:
@@ -34,8 +31,6 @@ def cell_class(keys):
 
 
 def cell_pairs(keys, reach):
-    """Pairs of cells of the same class at most `reach` cells apart,
-    and whether the two cells touch."""
     a, b, touch = [], [], []
     for dx in range(-reach, reach + 1):
         for dy in range(-reach, reach + 1):
@@ -52,12 +47,6 @@ def cell_pairs(keys, reach):
 
 
 def mask_observations(scene, vertices, cell_of, keys, cfg, min_vertices=3, progress=None):
-    """For every frame with instance masks, the 2D segment that covers most of each visible cell.
-
-    Returns two sparse matrices over cells: `seen` (cells x frames) and
-    `segment` (cells x frames*65536), so that row products count the frames in
-    which two cells were both observed / fell into the same segment.
-    """
     cls = cell_class(keys)
     n = len(keys)
     rows, cols, frames = [], [], []
@@ -72,10 +61,10 @@ def mask_observations(scene, vertices, cell_of, keys, cfg, min_vertices=3, progr
         c = cell_of[idx]
         ok = c >= 0
         c = c[ok]
-        if len(c) == 0:  # the frame sees only walls, floor or ceiling
+        if len(c) == 0:
             continue
         seg = frame.inst[v[ok], u[ok]].astype(np.int64)
-        seg[seg >> 8 != cls[c]] = 0  # only segments of the cell's own class count
+        seg[seg >> 8 != cls[c]] = 0
         total = np.bincount(c, minlength=n)
 
         key, cnt = np.unique(c * 65536 + seg, return_counts=True)
@@ -107,12 +96,7 @@ def _row_dot(m, a, b, chunk=50000):
 
 
 def contract(n, a, b, w):
-    """Average linkage: keep merging the two groups with the highest mean link
-    weight between them while it is positive. Returns a group id per node.
-
-    The mean, not the sum, so that a big group does not swallow the cells of
-    a neighbour one by one just because it has more links."""
-    adj = [dict() for _ in range(n)]  # neighbour -> [weight sum, link count]
+    adj = [dict() for _ in range(n)]
     for s, t, x in zip(a.tolist(), b.tolist(), w.tolist()):
         e = adj[s].setdefault(t, [0.0, 0])
         e[0] += x
@@ -149,19 +133,7 @@ def contract(n, a, b, w):
 
 
 def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff_weight=2.0,
-                      min_cell_vertices=8, min_vertices=800, classes=SCANNET20, scene=None, cfg=None, progress=None):
-    """Split each object class into instances. Walls/floor stay -1.
-
-    Vertices are grouped into voxel cells, neighbouring cells of one class
-    (up to `merge_gap` apart, so pieces split by small holes join up) are linked.
-    Without instance masks every link gets a small positive `prior`, so all
-    linked cells merge. With masks only touching cells get the prior, and a
-    link gets +1 for every frame where both cells fall into the same 2D
-    segment and -`diff_weight` where they fall into different ones (the
-    network often sees two objects standing together as one, rarely one
-    object as two, so a split counts more). Groups merge while the mean link
-    weight between them is positive.
-    """
+                      min_cell_vertices=8, min_vertices=800, classes=ROOM20, scene=None, cfg=None, progress=None):
     vertices = np.asarray(vertices, dtype=np.float64)
     instance = np.full(len(vertices), -1, dtype=np.int32)
     cell_of, keys = voxel_cells(vertices, labels, cell, min_cell_vertices, classes)
@@ -191,7 +163,7 @@ def cluster_instances(vertices, labels, cell=0.1, merge_gap=0.2, prior=0.1, diff
     return instance, n_frames
 
 
-def instance_summary(vertices, labels, instance, classes=SCANNET20):
+def instance_summary(vertices, labels, instance, classes=ROOM20):
     out = []
     for i in np.unique(instance):
         if i < 0:
