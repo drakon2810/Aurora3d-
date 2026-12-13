@@ -8,7 +8,7 @@ const params = new URLSearchParams(location.search);
 const dataUrl = (params.get('data') || '../output/synthetic_room').replace(/\/$/, '');
 
 const IGNORE = 255;
-const HIDDEN_CLASSES = ['wall', 'ceiling'];
+const WALL_CLASSES = ['wall', 'ceiling'];
 
 const container = document.getElementById('app');
 const statusEl = document.getElementById('status');
@@ -32,12 +32,11 @@ let transform = null;
 const state = {
   mode: 'semantic',
   selected: null,
-  hideWalls: false,
 };
 
-let mesh, geometry, meta, semantic, instance, rgbColors, allIndex, fullIndex, noWallIndex;
-let roomTriangles, noWallTriangles;
-let textured = null, texFullIndex = null, texNoWallIndex = null;
+let mesh, geometry, meta, semantic, instance, rgbColors, allIndex;
+let roomTriangles;
+let textured = null;
 const instanceById = new Map();
 let bboxHelper = null;
 
@@ -107,7 +106,7 @@ function groupParts() {
   const isFloor = new Uint8Array(256), blocked = new Uint8Array(256);
   meta.classes.forEach((c) => {
     if (hasName(c, FLOOR_NAMES)) isFloor[c.id] = 1;
-    if (hasName(c, HIDDEN_CLASSES)) blocked[c.id] = 1;
+    if (hasName(c, WALL_CLASSES)) blocked[c.id] = 1;
   });
 
   const cell = 0.05;
@@ -327,10 +326,7 @@ function pickTriangles(index, triangles) {
 
 function buildIndices() {
   allIndex = geometry.index.array;
-  const hidden = new Uint8Array(256);
-  meta.classes.forEach((c) => { if (HIDDEN_CLASSES.includes(c.name)) hidden[c.id] = 1; });
   roomTriangles = [];
-  noWallTriangles = [];
   for (let t = 0; t < allIndex.length; t += 3) {
     const a = allIndex[t], b = allIndex[t + 1], c = allIndex[t + 2];
     const owner = triangleOwner(a, b, c);
@@ -340,10 +336,8 @@ function buildIndices() {
       continue;
     }
     roomTriangles.push(t);
-    if (!(hidden[semantic[a]] && hidden[semantic[b]] && hidden[semantic[c]])) noWallTriangles.push(t);
   }
-  fullIndex = pickTriangles(allIndex, roomTriangles);
-  noWallIndex = pickTriangles(allIndex, noWallTriangles);
+  geometry.setIndex(new THREE.BufferAttribute(pickTriangles(allIndex, roomTriangles), 1));
 }
 
 function buildObjects() {
@@ -468,11 +462,9 @@ async function loadPatches() {
     const photo = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide });
     const plain = new THREE.MeshLambertMaterial({ map: whiteCopy(tex.image), alphaTest: 0.5, side: THREE.DoubleSide });
     const quad = new THREE.Mesh(geo, photo);
-    quad.visible = document.getElementById('show-patches').checked;
     scene.add(quad);
     patches.set(p.id, { quad, photo, plain });
   }
-  document.getElementById('patches-box').hidden = false;
   updatePatches();
 }
 
@@ -485,13 +477,6 @@ function updatePatches() {
       p.plain.color.setRGB(...(state.mode === 'semantic' && floor ? classColor(floor.id) : [0.55, 0.55, 0.55]));
       p.quad.material = p.plain;
     }
-  }
-}
-
-function applyWallVisibility() {
-  geometry.setIndex(new THREE.BufferAttribute(state.hideWalls ? noWallIndex : fullIndex, 1));
-  if (textured) {
-    textured.geometry.setIndex(new THREE.BufferAttribute(state.hideWalls ? texNoWallIndex : texFullIndex, 1));
   }
 }
 
@@ -512,11 +497,9 @@ async function loadTexture() {
   const map = textured.material.map;
   if (map) map.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const texAll = textured.geometry.index.array;
-  texFullIndex = pickTriangles(texAll, roomTriangles);
-  texNoWallIndex = pickTriangles(texAll, noWallTriangles);
   scene.add(textured);
   addTexturedObjects();
-  applyWallVisibility();
+  textured.geometry.setIndex(new THREE.BufferAttribute(pickTriangles(texAll, roomTriangles), 1));
   showMeshes();
 }
 
@@ -676,14 +659,7 @@ document.getElementById('reset-object').addEventListener('click', () => {
   if (objects.has(state.selected)) putBack(objects.get(state.selected));
 });
 document.getElementById('reset-all').addEventListener('click', () => objects.forEach(putBack));
-document.getElementById('show-patches').addEventListener('change', (e) => {
-  patches.forEach((p) => { p.quad.visible = e.target.checked; });
-});
 document.getElementById('reset-camera').addEventListener('click', () => { if (mesh) setupCamera(); });
-document.getElementById('hide-walls').addEventListener('change', (e) => {
-  state.hideWalls = e.target.checked;
-  applyWallVisibility();
-});
 document.getElementById('clear-selection').addEventListener('click', () => select(null));
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') select(null); });
 
@@ -737,7 +713,6 @@ async function load() {
   }
   groupParts();
   buildIndices();
-  applyWallVisibility();
   buildObjects();
   attachChildren();
   buildPanels();
